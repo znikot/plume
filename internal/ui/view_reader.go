@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -635,7 +636,10 @@ func renderEmailDetailContent(m *MailModel, email mail.Message) {
 			})
 		})
 
-		// 5. 默认展开的联系人详情卡片（发件人 / 收件人 / 抄送人均可点击查看历史往来邮件）
+		// 5. 收件人 / 抄送（默认单行摘要，点击区域空白处展开完整联系人标签）
+		renderReaderRecipientsSection(m, email.To, email.Cc)
+
+		// 6. 可折叠详情卡片（发件人 / 时间等补充元信息）
 		myui.Show(m.metaExpanded, func() {
 			myui.Column().Style(
 				s.Width(s.Fill),
@@ -647,17 +651,11 @@ func renderEmailDetailContent(m *MailModel, email mail.Message) {
 				myui.Animate(trExpandPanel),
 			).Children(func() {
 				renderMetaContactRow(m, "发件人", []string{formatSenderMetaAddr(email.FromName, email.FromEmail)})
-				if len(email.To) > 0 {
-					renderMetaContactRow(m, "收件人", email.To)
-				}
-				if len(email.Cc) > 0 {
-					renderMetaContactRow(m, "抄送", email.Cc)
-				}
 				renderMetaRow("时间", timeCN)
 			})
 		})
 
-		// 6. 附件卡片区（紧邻收件人详情卡片下方，附带常见文件类型图标，点击一键下载并打开）
+		// 7. 附件卡片区（紧邻收件人详情卡片下方，附带常见文件类型图标，点击一键下载并打开）
 		if len(email.Attachments) > 0 {
 			myui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 				myui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
@@ -668,12 +666,12 @@ func renderEmailDetailContent(m *MailModel, email mail.Message) {
 			})
 		}
 
-		// 7. 演示视觉头图（若存在）
+		// 8. 演示视觉头图（若存在）
 		if email.Hero != nil {
 			renderHeroBanner(email.Hero)
 		}
 
-		// 8. 邮件正文：真实 HTML 邮件优先在单例原生 WKWebView 中安全渲染，可随时切纯净纯文本
+		// 9. 邮件正文：真实 HTML 邮件优先在单例原生 WKWebView 中安全渲染，可随时切纯净纯文本
 		renderEmailBodyContent(m, email)
 	})
 }
@@ -730,7 +728,7 @@ func renderGroupedEmailsContent(m *MailModel, group MessageGroup) {
 			)
 
 			myui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				myui.Text("共 " + strconv.Itoa(len(group.Messages)) + " 封").Style(
+				myui.Text("共 "+strconv.Itoa(len(group.Messages))+" 封").Style(
 					s.FontSize(12),
 					s.TextColor(textMutedCol),
 					s.SingleLine(true),
@@ -862,7 +860,7 @@ func renderGroupedAccordionItem(m *MailModel, initial mail.Message) {
 				)
 			}
 			myui.Row().
-				Label("展开邮件：" + msg.Subject).
+				Label("展开邮件："+msg.Subject).
 				Style(
 					s.Width(s.Fill),
 					s.Padding(10, 14),
@@ -983,7 +981,7 @@ func renderGroupedAccordionItem(m *MailModel, initial mail.Message) {
 		).Children(func() {
 			// 发件人头部行（点击头部整行空白或头像/发件人/时间区均可收起当前卡片，与折叠行点击展开对称）
 			myui.Row().
-				Label("展开头部：" + msg.Subject).
+				Label("展开头部："+msg.Subject).
 				Style(
 					s.Width(s.Fill),
 					s.Padding(6, 8),
@@ -1041,7 +1039,7 @@ func renderGroupedAccordionItem(m *MailModel, initial mail.Message) {
 									return "收起详情"
 								}
 								return "详情"
-							}).Label("切换详情：" + msg.Subject).Style(
+							}).Label("切换详情："+msg.Subject).Style(
 								s.FontSize(12),
 								s.TextColor(textSecCol),
 								s.Cursor(s.CursorPointer),
@@ -1093,6 +1091,8 @@ func renderGroupedAccordionItem(m *MailModel, initial mail.Message) {
 				})
 			})
 
+			renderReaderRecipientsSection(m, msg.To, msg.Cc)
+
 			// 联系人与主题详情卡
 			myui.Show(m.metaExpanded, func() {
 				myui.Column().Style(
@@ -1105,12 +1105,6 @@ func renderGroupedAccordionItem(m *MailModel, initial mail.Message) {
 					myui.Animate(trExpandPanel),
 				).Children(func() {
 					renderMetaContactRow(m, "发件人", []string{formatSenderMetaAddr(msg.FromName, msg.FromEmail)})
-					if len(msg.To) > 0 {
-						renderMetaContactRow(m, "收件人", msg.To)
-					}
-					if len(msg.Cc) > 0 {
-						renderMetaContactRow(m, "抄送", msg.Cc)
-					}
 					if strings.TrimSpace(msg.Subject) != "" {
 						renderMetaRow("主题", msg.Subject)
 					}
@@ -1171,6 +1165,112 @@ func formatShortRecipient(m *MailModel, to []string) string {
 		return label + " 等 " + strconv.Itoa(len(to)) + " 人"
 	}
 	return label
+}
+
+func formatRecipientsInline(m *MailModel, addrs []string) string {
+	labels := make([]string, 0, len(addrs))
+	for _, raw := range addrs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		name, email := m.ResolveContactDisplay(extractDisplayName(trimmed), trimmed)
+		label := name
+		if label == "" {
+			label = email
+		}
+		if label == "" {
+			label = trimmed
+		}
+		labels = append(labels, label)
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	joined := strings.Join(labels, "、")
+	const maxRunes = 56
+	if utf8.RuneCountInString(joined) > maxRunes {
+		runes := []rune(joined)
+		return string(runes[:maxRunes]) + "…"
+	}
+	return joined
+}
+
+// renderReaderRecipientsSection 阅读视图收件人 / 抄送区：默认单行摘要，点击行内空白处展开/收起联系人标签。
+func renderReaderRecipientsSection(m *MailModel, to, cc []string) {
+	if len(to) == 0 && len(cc) == 0 {
+		return
+	}
+	textPriCol := uiTextPrimaryCol()
+	textMutedCol := uiTextMutedCol()
+
+	renderLine := func(label string, addrs []string, expandedSig *myui.Signal[bool]) {
+		if len(addrs) == 0 {
+			return
+		}
+		toggleLine := func() {
+			expandedSig.Set(!expandedSig.Peek())
+		}
+		collapsed := myui.NewMemo(func() bool { return !expandedSig.Get() })
+
+		myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
+			myui.Row().Style(
+				s.Width(44),
+				s.NoShrink(true),
+				s.MinHeight(metaContactChipHeight),
+				s.Padding(4, 0, 0, 0),
+				s.Align(s.Start),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(uiSubtleBg())),
+				s.Radius(6),
+				myui.Animate(trTactile),
+			).OnClick(toggleLine).Children(func() {
+				myui.Text(label).Style(s.FontSize(12), s.TextColor(textMutedCol))
+			})
+			myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(metaContactRowGap)).Children(func() {
+				myui.Show(collapsed, func() {
+					myui.Row().Style(
+						s.Width(s.Fill),
+						s.MinHeight(metaContactChipHeight),
+						s.Align(s.Center),
+						s.Padding(0, 6),
+						s.Radius(7),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(uiSubtleBg())),
+						myui.Animate(trTactile),
+					).OnClick(toggleLine).Children(func() {
+						myui.Text(func() string {
+							return formatRecipientsInline(m, addrs)
+						}).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(12.5),
+							s.TextColor(textPriCol),
+							s.SingleLine(true),
+						)
+					})
+				})
+				myui.Show(expandedSig, func() {
+					// 展开后，联系人标签所在整行的空白处（标签右侧、标签之间的空隙）点击即可收起；
+					// 标签本身仍保留点击查看往来邮件。
+					myui.ScrollView().Style(
+						s.Width(s.Fill),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.MaxHeight(metaContactsScrollMaxHeight),
+						s.Cursor(s.CursorPointer),
+					).OnClick(toggleLine).Children(func() {
+						renderMetaContactChipsArea(m, addrs, toggleLine)
+					})
+				})
+			})
+		})
+	}
+
+	myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		renderLine("收件人", to, m.readerToRecipientsExpanded)
+		renderLine("抄送", cc, m.readerCcRecipientsExpanded)
+	})
 }
 
 func renderAISummaryCard(m *MailModel, emailID string) {
@@ -1414,7 +1514,7 @@ func renderEmailBodyContent(m *MailModel, email mail.Message) {
 			})
 		})
 	}, func() {
-		renderPlainTextBody(m.ResolveMessageText(email))
+		renderPlainTextBody(m, m.ResolveMessageText(email))
 	})
 }
 
@@ -1455,7 +1555,7 @@ func renderEmailBodyContentLive(m *MailModel, liveMsg *myui.Memo[mail.Message]) 
 		})
 	}, func() {
 		myui.DynamicOn(plainBody.Get, func(body string) {
-			renderPlainTextBody(body)
+			renderPlainTextBody(m, body)
 		})
 	})
 }
@@ -1658,7 +1758,15 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 	})
 }
 
-func renderPlainTextBody(body string) {
+func renderPlainTextBody(m *MailModel, body string) {
+	main, quote := splitPlainBodyMainAndQuote(body)
+	renderPlainTextParagraphs(main)
+	if strings.TrimSpace(quote) != "" {
+		renderPlainTextQuotedSection(m, quote)
+	}
+}
+
+func renderPlainTextParagraphs(body string) {
 	textPriCol := uiTextPrimaryCol()
 	paras := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n\n")
 	myui.Column().Style(s.Width(s.Fill), s.Padding(4, 0, 2, 0), s.Gap(14)).Children(func() {
@@ -1675,6 +1783,150 @@ func renderPlainTextBody(body string) {
 			)
 		}
 	})
+}
+
+func renderPlainTextQuotedSection(m *MailModel, quote string) {
+	textSecCol := uiTextSecondaryCol()
+	textMutedCol := uiTextMutedCol()
+
+	var quoteSurface s.Attr
+	if isSmartisanUI() {
+		quoteSurface = s.Of(
+			s.Radius(10),
+			s.Background(smCardElevated),
+			s.BorderWidth(1),
+			s.BorderColor(smBorder),
+		)
+	} else {
+		quoteSurface = s.Of(
+			s.Radius(10),
+			s.Background(colMetaCardBg),
+			s.BorderWidth(1),
+			s.BorderColor(colBorder),
+		)
+	}
+
+	myui.Column().Style(
+		s.Width(s.Fill),
+		s.Margin(8, 0, 0, 0),
+		s.Gap(8),
+		quoteSurface,
+		s.Padding(10, 12),
+	).Children(func() {
+		myui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(8),
+			s.Cursor(s.CursorPointer),
+			s.Padding(2, 4),
+			s.Radius(6),
+			s.Hover(s.Background(uiSubtleBg())),
+			myui.Animate(trTactile),
+		).OnClick(func() {
+			m.readerPlainQuoteExpanded.Set(!m.readerPlainQuoteExpanded.Peek())
+		}).Children(func() {
+			myui.Text(func() string {
+				if m.readerPlainQuoteExpanded.Get() {
+					return "收起引用内容"
+				}
+				return "展开引用内容"
+			}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(textSecCol))
+			myui.Icon(icoChevronDown).Style(
+				s.Width(12),
+				s.Height(12),
+				s.TextColor(textMutedCol),
+				s.Rotate(func() float32 {
+					if m.readerPlainQuoteExpanded.Get() {
+						return 0
+					}
+					return -90
+				}),
+				myui.Animate(trTactile),
+			)
+		})
+		myui.Show(m.readerPlainQuoteExpanded, func() {
+			myui.Column().Style(
+				s.Width(s.Fill),
+				s.Gap(12),
+				s.Padding(4, 2, 0, 10),
+				s.BorderWidth(0, 0, 0, 2),
+				s.BorderColor(uiBorderSubtleCol()),
+				s.Enter(s.Opacity(0), s.Y(-4)),
+				myui.Animate(trExpandPanel),
+			).Children(func() {
+				renderPlainTextParagraphs(quote)
+			})
+		})
+	})
+}
+
+// splitPlainBodyMainAndQuote 将纯文本正文拆成用户撰写部分与疑似转发/回复引用尾部（用于纯文本阅读模式折叠）。
+func splitPlainBodyMainAndQuote(body string) (main, quote string) {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "", ""
+	}
+	markers := []string{
+		"---------- forwarded message",
+		"-------- forwarded message",
+		"-----original message-----",
+		"begin forwarded message:",
+		"轉寄郵件",
+		"转发的邮件",
+		"转发邮件",
+		"原始邮件",
+	}
+	lines := strings.Split(body, "\n")
+	offset := 0
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		lowerLine := strings.ToLower(trimmed)
+		// 转发邮件的正文可能从「原始邮件」或转发头开始，前面没有另外撰写的内容。
+		// 这类开头同样属于引用原文，默认折叠。
+		if i == 0 || strings.TrimSpace(strings.Join(lines[:i], "\n")) != "" {
+			matched := false
+			for _, marker := range markers {
+				if strings.Contains(lowerLine, marker) && (strings.Contains(trimmed, "---") || len([]rune(trimmed)) <= 40 || strings.HasPrefix(lowerLine, marker)) {
+					matched = true
+					break
+				}
+			}
+			if !matched && (strings.HasPrefix(trimmed, "发件人:") || strings.HasPrefix(trimmed, "发件人：") || strings.HasPrefix(lowerLine, "from:")) {
+				rest := strings.Join(lines[i:min(len(lines), i+6)], "\n")
+				if strings.Contains(rest, "发送时间") || strings.Contains(rest, "收件人") || strings.Contains(strings.ToLower(rest), "sent:") || strings.Contains(strings.ToLower(rest), "date:") {
+					matched = true
+				}
+			}
+			if !matched && strings.HasPrefix(trimmed, ">") {
+				matched = true
+			}
+			if !matched && ((strings.HasPrefix(trimmed, "在 ") && strings.HasSuffix(trimmed, "写道：")) || strings.HasSuffix(strings.ToLower(trimmed), " wrote:")) {
+				matched = true
+			}
+			if matched {
+				start := offset
+				// 把紧挨在引用头前面的分隔线一起纳入引用
+				if i > 0 {
+					prev := strings.TrimSpace(lines[i-1])
+					if prev != "" && strings.Trim(prev, "-_= ") == "" {
+						start = offset - len(lines[i-1]) - 1
+					}
+				}
+				if strings.TrimSpace(body[:start]) == "" {
+					// 引用从正文开头开始时，整段作为可折叠的引用内容。
+					if start == 0 {
+						return "", strings.TrimSpace(body)
+					}
+					return body, ""
+				}
+				return strings.TrimSpace(body[:start]), strings.TrimSpace(body[start:])
+			}
+		}
+		offset += len(line) + 1
+	}
+	return body, ""
 }
 
 func renderMetaRow(label, value string) {
@@ -1710,7 +1962,24 @@ func formatSenderMetaAddr(name, email string) string {
 	return "未知发件人"
 }
 
-func renderMetaContactRow(m *MailModel, label string, addrs []string) {
+func renderMetaContactChipsArea(m *MailModel, addrs []string, onBlankClick func()) {
+	myui.Column().Style(
+		s.Width(s.Fill),
+		s.MinHeight(metaContactChipHeight),
+		s.Cursor(s.CursorPointer),
+		s.Radius(6),
+		s.Hover(s.Background(uiSubtleBg())),
+		myui.Animate(trTactile),
+	).OnClick(onBlankClick).Children(func() {
+		renderMetaContactChipsWithBlankClick(m, addrs, onBlankClick)
+	})
+}
+
+func renderMetaContactChips(m *MailModel, addrs []string) {
+	renderMetaContactChipsWithBlankClick(m, addrs, nil)
+}
+
+func renderMetaContactChipsWithBlankClick(m *MailModel, addrs []string, onBlankClick func()) {
 	smartisan := isSmartisanUI()
 	textPriCol := uiTextPrimaryCol()
 	textMutedCol := uiTextMutedCol()
@@ -1741,50 +2010,78 @@ func renderMetaContactRow(m *MailModel, label string, addrs []string) {
 		)
 	}
 
-	renderChip := func(raw string) {
-		rawName := extractDisplayName(raw)
-		emailAddr := strings.TrimSpace(extractEmailAddr(raw))
-		tip := emailAddr
-		if tip == "" {
-			tip = raw
-		}
-		myui.Row().Style(
-			s.Height(metaContactChipHeight),
-			s.Padding(0, 7),
-			s.Align(s.Center),
-			s.Gap(2),
-			s.Cursor(s.CursorPointer),
-			chipSurface,
-			s.Pressed(s.Scale(0.97)),
-			myui.Animate(trTactile),
-		).Tooltip(tip).OnClick(func() {
-			m.OpenContactHistory(rawName, raw)
-		}).Children(func() {
-			myui.Text(func() string {
-				name, _ := m.ResolveContactDisplay(rawName, raw)
-				return name
-			}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textPriCol), s.SingleLine(true))
-			if emailAddr != "" {
-				showEmail := myui.NewMemo(func() bool {
-					name, resolvedEmail := m.ResolveContactDisplay(rawName, raw)
-					addr := resolvedEmail
-					if addr == "" {
-						addr = emailAddr
-					}
-					return addr != "" && !strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(addr))
-				})
-				myui.Show(showEmail, func() {
-					myui.Text(func() string {
-						_, resolvedEmail := m.ResolveContactDisplay(rawName, raw)
+	chipRow := myui.Row().Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Gap(metaContactRowGap),
+		s.Align(s.Center),
+		s.Padding(0, 0, metaContactsScrollBottomPad, 0),
+	)
+	if onBlankClick != nil {
+		// 标签之间的空隙也属于该行的空白区域，点击后切换折叠状态。
+		chipRow.Style(s.Cursor(s.CursorPointer)).OnClick(onBlankClick)
+	}
+	chipRow.Children(func() {
+		for _, raw := range valid {
+			raw := raw
+			rawName := extractDisplayName(raw)
+			emailAddr := strings.TrimSpace(extractEmailAddr(raw))
+			tip := emailAddr
+			if tip == "" {
+				tip = raw
+			}
+			myui.Row().Style(
+				s.Height(metaContactChipHeight),
+				s.Padding(0, 7),
+				s.Align(s.Center),
+				s.Gap(2),
+				s.Cursor(s.CursorPointer),
+				chipSurface,
+				s.Pressed(s.Scale(0.97)),
+				myui.Animate(trTactile),
+			).Tooltip(tip).OnClick(func() {
+				m.OpenContactHistory(rawName, raw)
+			}).Children(func() {
+				myui.Text(func() string {
+					name, _ := m.ResolveContactDisplay(rawName, raw)
+					return name
+				}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textPriCol), s.SingleLine(true))
+				if emailAddr != "" {
+					showEmail := myui.NewMemo(func() bool {
+						name, resolvedEmail := m.ResolveContactDisplay(rawName, raw)
 						addr := resolvedEmail
 						if addr == "" {
 							addr = emailAddr
 						}
-						return "<" + addr + ">"
-					}).Style(s.FontSize(11.5), s.TextColor(textMutedCol), s.SingleLine(true))
-				})
-			}
-		})
+						return addr != "" && !strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(addr))
+					})
+					myui.Show(showEmail, func() {
+						myui.Text(func() string {
+							_, resolvedEmail := m.ResolveContactDisplay(rawName, raw)
+							addr := resolvedEmail
+							if addr == "" {
+								addr = emailAddr
+							}
+							return "<" + addr + ">"
+						}).Style(s.FontSize(11.5), s.TextColor(textMutedCol), s.SingleLine(true))
+					})
+				}
+			})
+		}
+	})
+}
+
+func renderMetaContactRow(m *MailModel, label string, addrs []string) {
+	textMutedCol := uiTextMutedCol()
+
+	valid := make([]string, 0, len(addrs))
+	for _, raw := range addrs {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			valid = append(valid, trimmed)
+		}
+	}
+	if len(valid) == 0 {
+		return
 	}
 
 	myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
@@ -1800,17 +2097,7 @@ func renderMetaContactRow(m *MailModel, label string, addrs []string) {
 			s.MinWidth(0),
 			s.MaxHeight(metaContactsScrollMaxHeight),
 		).Children(func() {
-			myui.Row().Style(
-				s.Width(s.Fill),
-				s.Wrap(true),
-				s.Gap(metaContactRowGap),
-				s.Align(s.Center),
-				s.Padding(0, 0, metaContactsScrollBottomPad, 0),
-			).Children(func() {
-				for _, raw := range valid {
-					renderChip(raw)
-				}
-			})
+			renderMetaContactChips(m, valid)
 		})
 	})
 }

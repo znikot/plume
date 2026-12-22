@@ -496,7 +496,7 @@ func renderAutoRuleDialog(m *MailModel) {
 									if t == "" {
 										t = a.Email
 									}
-									out = append(out, sidebarAccountItem{id: a.ID, provider: a.Provider, title: t})
+									out = append(out, sidebarAccountItem{id: a.ID, provider: a.Provider, iconPreset: a.IconPreset, title: t})
 								}
 								return out
 							}, slices.Equal)
@@ -542,7 +542,7 @@ func renderAutoRuleDialog(m *MailModel) {
 										m.ruleDialogAcctID.Set(aid)
 										m.ruleDialogTargetID.Set(m.suggestTargetFolderID(aid, "", ""))
 									}).Children(func() {
-										renderProviderBadge(it.provider, 13)
+										renderAccountBadgePreset(it.provider, it.iconPreset, 13)
 										myui.Text(it.title).Style(
 											s.FontSize(12),
 											s.FontWeight(func() s.Weight {
@@ -956,7 +956,7 @@ func renderSettingsRulesTab(m *MailModel) {
 			if t == "" {
 				t = a.Email
 			}
-			out = append(out, sidebarAccountItem{id: a.ID, provider: a.Provider, title: t})
+			out = append(out, sidebarAccountItem{id: a.ID, provider: a.Provider, iconPreset: a.IconPreset, title: t})
 		}
 		return out
 	}, slices.Equal)
@@ -1096,7 +1096,7 @@ func renderSettingsRulesTab(m *MailModel) {
 				myui.Row().Style(acctChipSt).OnClick(func() {
 					m.rulesFilterAcctID.Set(aid)
 				}).Children(func() {
-					renderProviderBadge(it.provider, 13)
+					renderAccountBadgePreset(it.provider, it.iconPreset, 13)
 					myui.Text(it.title).Style(
 						s.FontSize(12),
 						s.FontWeight(func() s.Weight {

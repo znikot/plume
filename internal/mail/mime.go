@@ -957,6 +957,16 @@ func WrapEmailHTMLWithSeq(rawHTML string, dark bool, seq uint64) string {
 
 // WrapEmailHTMLWithOptions 支持额外通过 CSP 隐私保护策略阻止加载远程外链图片与追踪像素。
 func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemoteImages bool) string {
+	return wrapEmailHTML(rawHTML, dark, seq, blockRemoteImages, true)
+}
+
+// WrapComposeQuoteHTML 包装写信窗口中单独展示的引用原文。
+// 这块内容本身就是用户要查看的原文，因此保持展开，不添加阅读视图的引用折叠按钮。
+func WrapComposeQuoteHTML(rawHTML string, dark bool, seq uint64, blockRemoteImages bool) string {
+	return wrapEmailHTML(rawHTML, dark, seq, blockRemoteImages, false)
+}
+
+func wrapEmailHTML(rawHTML string, dark bool, seq uint64, blockRemoteImages bool, foldQuotes bool) string {
 	rewritten := RewriteInlineImageRefs(rawHTML, InlineImageURLPathPrefix)
 	skeleton, spans := maskLargeBitmapDataURIs(rewritten)
 	s := sanitizeHTMLDOM(skeleton)
@@ -1017,7 +1027,7 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
 		}
 	}
 
-	return fmt.Sprintf(`<!doctype html>
+	doc := fmt.Sprintf(`<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -1106,6 +1116,40 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
     background: %s;
     color: %s;
     border-radius: 0 8px 8px 0;
+  }
+  .plume-quote-wrap {
+    margin: 10px 0 4px;
+  }
+  .plume-quote-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 6px 0;
+    padding: 4px 12px;
+    border: 1px solid %s;
+    border-radius: 999px;
+    background: %s;
+    color: %s;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.35;
+    cursor: pointer;
+    -webkit-appearance: none;
+  }
+  .plume-quote-toggle::before {
+    content: "•••";
+    letter-spacing: 1px;
+    font-weight: 700;
+  }
+  .plume-quote-toggle:hover {
+    color: %s;
+    border-color: %s;
+  }
+  .plume-quote-wrap > .plume-quote-block.plume-quote-folded {
+    display: none !important;
+  }
+  div.plume-quote-block {
+    margin: 10px 0;
   }
   pre, code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -1209,6 +1253,282 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
         continue;
       }
       cls.add('plume-quote');
+    }
+  }
+  function normalizeQuoteText(text) {
+    return (text || '').replace(/[\s\u00a0\u200b]+/g, ' ').trim();
+  }
+  function isForwardHeaderText(text) {
+    const t = normalizeQuoteText(text);
+    if (!t || t.length > 240) return false;
+    const low = t.toLowerCase();
+    if (/^-{3,}\s*(original message|forwarded message|原始邮件|转发邮件|转发的邮件|轉寄的郵件)/i.test(t)) return true;
+    if (/^(original message|forwarded message|begin forwarded message)\b/i.test(low)) return true;
+    if (/^-{5,}\s*(forwarded message|original message)/i.test(low)) return true;
+    if (/^(转发的邮件|转发邮件|轉寄的郵件|原始邮件)\s*[:：]?$/.test(t)) return true;
+    if (/^(发件人|寄件者|from)\s*[:：]/i.test(t) && /(收件人|发送时间|发送日期|日期|主题|to|sent|date|subject)\s*[:：]/i.test(t)) return true;
+    return false;
+  }
+  function isReplyAttributionText(text) {
+    const t = normalizeQuoteText(text);
+    if (!t || t.length > 240) return false;
+    return /\bwrote:\s*$/i.test(t) || /写道\s*[:：]\s*$/.test(t) || /寫道\s*[:：]\s*$/.test(t);
+  }
+  function forwardLikeText(text) {
+    const t = normalizeQuoteText(text);
+    if (!t) return false;
+    if (isForwardHeaderText(t) || isReplyAttributionText(t)) return true;
+    const low = t.toLowerCase();
+    return /forwarded message|original message|begin forwarded message|转发的邮件|转发邮件|原始邮件/.test(low) ||
+      (/发件人[:：]/.test(t) && /(发送时间|日期|sent|date)/i.test(t));
+  }
+  function elementText(el) {
+    return normalizeQuoteText(el && el.textContent);
+  }
+  function previousMeaningfulSibling(node) {
+    let prev = node.previousSibling;
+    while (prev) {
+      if (prev.nodeType === 3) {
+        if (normalizeQuoteText(prev.nodeValue)) return prev;
+      } else if (prev.nodeType === 1) {
+        if (prev.tagName === 'BR') {
+          prev = prev.previousSibling;
+          continue;
+        }
+        if (elementText(prev) || prev.tagName === 'HR' || prev.tagName === 'IMG') return prev;
+      }
+      prev = prev.previousSibling;
+    }
+    return null;
+  }
+  function includeQuoteLeadIn(start) {
+    let node = start;
+    for (let step = 0; step < 4; step++) {
+      const prev = previousMeaningfulSibling(node);
+      if (!prev) break;
+      if (prev.nodeType === 1 && prev.tagName === 'HR') {
+        node = prev;
+        continue;
+      }
+      const text = prev.nodeType === 3 ? normalizeQuoteText(prev.nodeValue) : elementText(prev);
+      const cls = prev.nodeType === 1 && prev.classList ? prev.classList : null;
+      const attribution = isReplyAttributionText(text) ||
+        (cls && (cls.contains('gmail_attr') || cls.contains('moz-cite-prefix') || cls.contains('mailplugin_quote_header')));
+      const header = isForwardHeaderText(text) ||
+        (prev.nodeType === 1 && (prev.id === 'divRplyFwdMsg' || (cls && (cls.contains('foxmail_blockquote_fromhere_element') || cls.contains('gmail_attr')))));
+      if (attribution || header) {
+        node = prev;
+        continue;
+      }
+      break;
+    }
+    return node;
+  }
+  function wrapFromNodeToEnd(start) {
+    if (!start || !start.parentNode) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'plume-quote-block';
+    start.parentNode.insertBefore(wrap, start);
+    let node = start;
+    while (node) {
+      const next = node.nextSibling;
+      wrap.appendChild(node);
+      node = next;
+    }
+    return wrap;
+  }
+  function quoteSelectorList() {
+    return [
+      'div.gmail_quote',
+      'div.yahoo_quoted',
+      'div.protonmail_quote',
+      'div.ox-quote',
+      'div.plume-quote-block',
+      'blockquote.plume-quote',
+      'blockquote.gmail_quote',
+      'blockquote.spark_quote',
+      'blockquote[type="cite"]',
+      '#original-content',
+      '#divRplyFwdMsg',
+      '.foxmail_blockquote_fromhere_element',
+      '[class*="mail_quote_"]',
+      '.mailplugin_quote',
+      '.gmail_quote_container'
+    ].join(',');
+  }
+  function isInsideQuoteBlock(el) {
+    return !!(el.closest && el.closest('.plume-quote-block'));
+  }
+  function outerQuoteAncestor(el, root) {
+    let best = el;
+    let parent = el.parentElement;
+    while (parent && parent !== root) {
+      if (parent.tagName === 'BLOCKQUOTE') {
+        const known = parent.classList.contains('plume-quote') ||
+          parent.classList.contains('gmail_quote') ||
+          parent.classList.contains('spark_quote') ||
+          (parent.getAttribute('type') || '').toLowerCase() === 'cite' ||
+          parent.querySelector('#original-content, .mailplugin_quote, [class*="mail_quote_"]');
+        if (known && !hasVisibleContentBeforeWithin(parent, best)) {
+          best = parent;
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return best;
+  }
+  function hasVisibleContentBeforeWithin(scope, target) {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node === target || (target.contains && target.contains(node))) return false;
+      if (node.nodeType === 3) {
+        const p = node.parentElement;
+        if (p && (p.tagName === 'STYLE' || p.tagName === 'SCRIPT')) continue;
+        const text = normalizeQuoteText(node.nodeValue);
+        if (!text) continue;
+        if (isReplyAttributionText(text) || isForwardHeaderText(text)) continue;
+        if (p && p.closest && p.closest('.mail-footer, #QQMailSignature, #wemailsigcontent, .gmail_attr, .moz-cite-prefix')) continue;
+        return true;
+      }
+      if (node.nodeType === 1 && (node.tagName === 'IMG') && !(node.closest && node.closest('.mail-footer, #QQMailSignature, #wemailsigcontent'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function markOuterQuoteBlocks(root) {
+    if (!root) return;
+    const nodes = Array.from(root.querySelectorAll(quoteSelectorList()));
+    for (let i = 0; i < nodes.length; i++) {
+      let el = nodes[i];
+      if (!el.isConnected || isInsideQuoteBlock(el)) continue;
+      if (el.classList.contains('plume-quote-wrap')) continue;
+      el = outerQuoteAncestor(el, root);
+      if (isInsideQuoteBlock(el) && !el.classList.contains('plume-quote-block')) continue;
+      const parentBlock = el.parentElement && el.parentElement.closest('.plume-quote-block');
+      if (parentBlock && parentBlock !== el) continue;
+
+      const headerOnly = el.id === 'divRplyFwdMsg' ||
+        el.classList.contains('foxmail_blockquote_fromhere_element') ||
+        el.classList.contains('gmail_attr') ||
+        el.classList.contains('moz-cite-prefix');
+      let start = includeQuoteLeadIn(el);
+      if (!hasVisibleBefore(root, start)) {
+        // 引用位于正文最开头时，仅在它本身是明确的引用容器且后面还有内容或它包含引用标记时折叠；
+        // 避免把用作整封排版的外层 blockquote 误折叠。
+        const explicit = el.id === 'original-content' ||
+          el.classList.contains('mailplugin_quote') ||
+          el.classList.contains('gmail_quote') ||
+          el.classList.contains('spark_quote') ||
+          el.classList.contains('plume-quote-block') ||
+          (el.className && String(el.className).indexOf('mail_quote_') >= 0) ||
+          !!el.querySelector('#original-content, .mailplugin_quote, [class*="mail_quote_"], .foxmail_blockquote_fromhere_element');
+        if (!explicit) continue;
+      }
+      if (headerOnly || start !== el) {
+        wrapFromNodeToEnd(start);
+        continue;
+      }
+      if (!el.classList.contains('plume-quote-block')) {
+        el.classList.add('plume-quote-block');
+      }
+    }
+  }
+  function wrapForwardedSections(root) {
+    if (!root) return;
+    const hrs = root.querySelectorAll('hr');
+    for (let i = 0; i < hrs.length; i++) {
+      const hr = hrs[i];
+      if (!hr.isConnected || !hasVisibleBefore(root, hr) || hr.closest('.plume-quote-block')) continue;
+      let el = hr.nextElementSibling;
+      let matched = false;
+      for (let step = 0; step < 6 && el; step++) {
+        if (forwardLikeText(el.textContent)) {
+          matched = true;
+          break;
+        }
+        el = el.nextElementSibling;
+      }
+      if (!matched) continue;
+      wrapFromNodeToEnd(hr);
+      break;
+    }
+
+    const candidates = root.querySelectorAll('div, p, span, td, font, b, blockquote');
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el.isConnected || el.closest('.plume-quote-block') || el.closest('.plume-quote-toggle')) continue;
+      const text = elementText(el);
+      if (!isForwardHeaderText(text) && !isReplyAttributionText(text)) continue;
+      // 只取包含该标记的最外层短文本块，避免命中内部的 b/span。
+      if (el.parentElement && el.parentElement !== root) {
+        const parentText = elementText(el.parentElement);
+        if (parentText.length <= 240 && (isForwardHeaderText(parentText) || isReplyAttributionText(parentText)) && el.parentElement.tagName !== 'BODY') {
+          continue;
+        }
+      }
+      let start = el;
+      if (isReplyAttributionText(text)) {
+        const next = el.nextElementSibling;
+        const nextIsQuote = next && (next.tagName === 'BLOCKQUOTE' || (next.querySelector && next.querySelector('blockquote')));
+        if (!nextIsQuote && !(el.nextSibling && el.nextSibling.nodeType === 1 && el.nextSibling.tagName === 'BLOCKQUOTE')) {
+          // 引用说明后面没有引用块时不单独折叠说明文字
+          let sib = el.nextSibling;
+          let found = false;
+          while (sib) {
+            if (sib.nodeType === 1 && (sib.tagName === 'BLOCKQUOTE' || (sib.querySelector && sib.querySelector('blockquote, #original-content')))) {
+              found = true;
+              break;
+            }
+            sib = sib.nextSibling;
+          }
+          if (!found) continue;
+        }
+      }
+      start = includeQuoteLeadIn(start);
+      if (start.nodeType !== 1) {
+        const holder = document.createElement('span');
+        start.parentNode.insertBefore(holder, start);
+        holder.appendChild(start);
+        start = holder;
+      }
+      if (!hasVisibleBefore(root, start) && !isForwardHeaderText(text)) continue;
+      if (start.closest && start.closest('.plume-quote-block')) continue;
+      wrapFromNodeToEnd(start);
+    }
+  }
+  function setupQuoteToggles(root) {
+    if (!root) return;
+    const blocks = Array.from(root.querySelectorAll('.plume-quote-block'));
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      if (!block.isConnected) continue;
+      if (block.parentElement && block.parentElement.closest('.plume-quote-wrap')) continue;
+      const parentBlock = block.parentElement && block.parentElement.closest('.plume-quote-block');
+      if (parentBlock && parentBlock !== block) continue;
+      if (!normalizeQuoteText(block.textContent) && !block.querySelector('img, table')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'plume-quote-wrap';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'plume-quote-toggle';
+      btn.setAttribute('aria-expanded', 'false');
+      btn.textContent = '展开引用内容';
+      block.classList.add('plume-quote-folded');
+      if (block.parentNode) {
+        block.parentNode.insertBefore(wrap, block);
+        wrap.appendChild(btn);
+        wrap.appendChild(block);
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const folded = block.classList.toggle('plume-quote-folded');
+        btn.textContent = folded ? '展开引用内容' : '收起引用内容';
+        btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+        report();
+      });
     }
   }
   function wrapWideTables(root) {
@@ -1542,8 +1862,10 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
           }
         }
 
-        // 解包 Plume 私有包装节点
-        const wraps = box.querySelectorAll('#plume-mail-root, .plume-table-scroll');
+        // 解包 Plume 私有包装节点，并去掉阅读器注入的引用折叠按钮
+        const toggles = box.querySelectorAll('.plume-quote-toggle');
+        for (let i = 0; i < toggles.length; i++) toggles[i].remove();
+        const wraps = box.querySelectorAll('#plume-mail-root, .plume-table-scroll, .plume-quote-wrap');
         for (let i = wraps.length - 1; i >= 0; i--) unwrapNode(wraps[i]);
 
         // 逐节点清理深色覆盖、保真表格样式并转换私有协议内嵌图
@@ -1554,7 +1876,7 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
           const oel = cid ? cidMap.get(cid) : null;
           if (cid) cel.removeAttribute('data-plume-cid');
           if (cel.classList) {
-            cel.classList.remove('plume-table-scroll', 'plume-quote');
+            cel.classList.remove('plume-table-scroll', 'plume-quote', 'plume-quote-block', 'plume-quote-folded', 'plume-quote-wrap');
             if (cel.classList.length === 0) cel.removeAttribute('class');
           }
           restoreOrCleanDarkStyle(cel, oel);
@@ -1594,6 +1916,9 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
   }
   const root = document.getElementById('plume-mail-root');
   classifyBlockquotes(root);
+  markOuterQuoteBlocks(root);
+  wrapForwardedSections(root);
+  setupQuoteToggles(root);
   wrapWideTables(root);
   adaptDarkReader(root);
   bindRichCopyCleaner(root);
@@ -1606,7 +1931,11 @@ func WrapEmailHTMLWithOptions(rawHTML string, dark bool, seq uint64, blockRemote
 })();
 </script>
 </body>
-</html>`, colorScheme, cspPolicy, outerBg, fg, cardBg, rootExtraCSS, scrollThumb, scrollHover, link, border, quoteBg, muted, border, darkOverrideCSS, clean, nonce, seq, dark)
+</html>`, colorScheme, cspPolicy, outerBg, fg, cardBg, rootExtraCSS, scrollThumb, scrollHover, link, border, quoteBg, muted, border, quoteBg, muted, link, border, border, darkOverrideCSS, clean, nonce, seq, dark)
+	if !foldQuotes {
+		doc = strings.Replace(doc, "  markOuterQuoteBlocks(root);\n  wrapForwardedSections(root);\n  setupQuoteToggles(root);\n", "", 1)
+	}
+	return doc
 }
 
 // HTMLToPlainText 将 HTML 邮件转为干净易读的纯文本（用于列表预览、搜索索引与纯文本阅读模式）。

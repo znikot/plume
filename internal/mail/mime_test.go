@@ -331,6 +331,45 @@ func TestBuildComposedEmailHTMLSignatureDivider(t *testing.T) {
 	}
 }
 
+func TestWrapComposeQuoteHTMLKeepsOriginalExpanded(t *testing.T) {
+	raw := `<div>请查收</div><div id="original-content"><div>------------------ 原始邮件 ------------------</div><div>原文</div></div>`
+	reader := WrapEmailHTMLWithOptions(raw, false, 3, false)
+	if !strings.Contains(reader, "  setupQuoteToggles(root);") {
+		t.Fatal("阅读视图应启用引用折叠")
+	}
+	compose := WrapComposeQuoteHTML(raw, false, 3, false)
+	for _, call := range []string{"  markOuterQuoteBlocks(root);", "  wrapForwardedSections(root);", "  setupQuoteToggles(root);"} {
+		if strings.Contains(compose, call) {
+			t.Fatalf("写信窗口的引用原文不应执行折叠逻辑: %s", call)
+		}
+	}
+	if !strings.Contains(compose, "original-content") {
+		t.Fatal("写信窗口的引用原文内容应保留")
+	}
+}
+
+func TestWrapEmailHTMLQuoteFoldHooks(t *testing.T) {
+	for _, raw := range []string{
+		`<p>收到。</p><div class="plume-quote-block"><p>原转发正文</p></div>`,
+		`<p>好的</p><div class="gmail_quote"><div class="gmail_attr">On Mon wrote:</div><blockquote>quote</blockquote></div>`,
+		`<p>请查收</p><hr><div><b>发件人:</b> a@b.com<br><b>发送时间:</b> Monday</div><div>原文</div>`,
+		`<p>回复</p><blockquote style="border-left:2px solid #ccc;padding-left:8px">历史正文</blockquote>`,
+	} {
+		wrapped := WrapEmailHTMLWithOptions(raw, false, 11, false)
+		for _, want := range []string{
+			`markOuterQuoteBlocks(root)`,
+			`wrapForwardedSections(root)`,
+			`setupQuoteToggles(root)`,
+			`plume-quote-folded`,
+			`展开引用内容`,
+		} {
+			if !strings.Contains(wrapped, want) {
+				t.Fatalf("quote fold hooks missing %q in wrapped doc for raw=%q", want, raw)
+			}
+		}
+	}
+}
+
 func TestWrapEmailHTMLBlockquoteStyling(t *testing.T) {
 	raw := `<blockquote><div>各位领导、同事：测试正文</div></blockquote>`
 	wrapped := WrapEmailHTMLWithOptions(raw, true, 7, false)
@@ -346,6 +385,8 @@ func TestWrapEmailHTMLBlockquoteStyling(t *testing.T) {
 		`blockquote.gmail_quote`,
 		`blockquote.plume-quote`,
 		`classifyBlockquotes(root);`,
+		`setupQuoteToggles(root);`,
+		`plume-quote-folded`,
 		`border-left-color`,
 	} {
 		if !strings.Contains(wrapped, want) {

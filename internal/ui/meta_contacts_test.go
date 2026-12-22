@@ -59,6 +59,7 @@ func TestMetaContactsScrollIntegerRows(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewMailModel(nil, true)
+			m.readerToRecipientsExpanded.Set(true)
 			m.metaExpanded.Set(true)
 			m.darkMode.Set(tc.dark)
 			if tc.smartisan {
@@ -133,14 +134,14 @@ func TestMetaContactsScrollIntegerRows(t *testing.T) {
 					metaContactsMaxVisibleRows+1, firstHiddenTop, scrollBottom)
 			}
 
-			// 3. 验证下方的「时间」标签位于滚动视口之外且间距合理（卡片 Gap=8）
+			// 3. 验证详情卡片中的「时间」行位于收件人滚动视口之外（中间允许有折叠空白条与发件人元信息）
 			timeRect, ok := tt.Find("时间")
 			if !ok {
 				t.Fatal("未找到「时间」元数据行")
 			}
 			gapToTime := timeRect.Y - scrollBottom
-			if gapToTime < 7.0 || gapToTime > 12.0 {
-				t.Fatalf("收件人滚动容器底边与「时间」行间距异常: got=%.2f (scrollBottom=%.2f timeY=%.2f)",
+			if gapToTime < 7.0 {
+				t.Fatalf("收件人滚动容器底边不应与时间行重叠: got=%.2f (scrollBottom=%.2f timeY=%.2f)",
 					gapToTime, scrollBottom, timeRect.Y)
 			}
 		})

@@ -47,6 +47,7 @@ func resolveNewMailNotifyChannels(notifyOn, sysOn, sysSupported, inAppOn, window
 // renderNewMailBanner 渲染应用内新邮件悬浮通知卡片（完全自包含，可一行挂接到叠加层）。
 // 采用有限时长的弹簧入场与平滑淡出动效，零无限循环动画，静置保持 0.0% CPU。
 func renderNewMailBanner(
+	m *MailModel,
 	item *myui.Signal[*NewMailPopupItem],
 	hasUpdateCard func() bool,
 	onOpen func(mail.Message),
@@ -68,11 +69,12 @@ func renderNewMailBanner(
 	myui.For(items, func(ev NewMailPopupItem) string {
 		return fmt.Sprintf("new-mail-banner:%d:%s", ev.Seq, ev.Message.ID)
 	}, func(ev NewMailPopupItem) {
-		renderNewMailBannerCard(ev, hasUpdateCard, onOpen, onMarkRead, onDismiss)
+		renderNewMailBannerCard(m, ev, hasUpdateCard, onOpen, onMarkRead, onDismiss)
 	})
 }
 
 func renderNewMailBannerCard(
+	m *MailModel,
 	ev NewMailPopupItem,
 	hasUpdateCard func() bool,
 	onOpen func(mail.Message),
@@ -184,7 +186,7 @@ func renderNewMailBannerCard(
 			s.Gap(8),
 		).Children(func() {
 			myui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-				renderProviderBadge(provider, 15)
+				renderAccountBadge(m, ev.Account, 15)
 				bannerKind := "新邮件"
 				if ev.IsSnoozeWake {
 					bannerKind = "稍后提醒"

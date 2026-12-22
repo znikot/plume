@@ -10,4 +10,7 @@
 .env
 .env.*
 oauth-google.json
+oauth-outlook.json
+resources/oauth-google.json
+resources/oauth-outlook.json
 client_secret*.json

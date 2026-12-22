@@ -121,6 +121,7 @@ func renderOverlays(m *MailModel) {
 	renderCommandPalette(m)
 	renderSidebarContextMenuOverlay(m)
 	renderNewMailBanner(
+		m,
 		m.newMailPopup,
 		func() bool { return m.updateFloatingCardMode() != updateBannerNone },
 		m.OpenNewMailFromPopup,
@@ -1718,7 +1719,6 @@ func renderManageAccountsDialog(m *MailModel) {
 						myui.Show(hasReal, func() {
 							myui.For(m.accounts, func(a mail.AccountConfig) string { return a.ID }, func(ac mail.AccountConfig) {
 								id := ac.ID
-								prov := ac.Provider
 								isSel := myui.NewMemo(func() bool {
 									return m.manageSelectedID.Get() == id
 								})
@@ -1771,7 +1771,7 @@ func renderManageAccountsDialog(m *MailModel) {
 								myui.Row().Style(rowSt).OnClick(func() {
 									m.SelectManageAccount(id)
 								}).Children(func() {
-									renderProviderBadge(prov, 22)
+									renderAccountBadge(m, ac, 22)
 									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 										myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
 											title := accountSidebarTitle(ac)
@@ -2119,8 +2119,56 @@ func renderEditAccountPane(m *MailModel) {
 			})
 		})
 
-		// 更新授权码 / 密码
-		renderLabeledInput("授权码 / 密码", "留空则保持原密码不变", m.imapPassword, true)
+		renderAccountIconPicker(m)
+
+		oauthManaged := myui.NewMemo(func() bool {
+			pt := m.addProviderType.Get()
+			if mail.OAuthRequired(pt) {
+				return true
+			}
+			id := m.manageSelectedID.Get()
+			for _, a := range m.accounts.Get() {
+				if a.ID != id {
+					continue
+				}
+				if a.AuthMethod == mail.AuthOAuth2 {
+					return true
+				}
+				if a.AuthMethod == mail.AuthPassword {
+					return false
+				}
+				return mail.OAuthRequired(a.Provider)
+			}
+			return false
+		})
+		pwManaged := myui.NewMemo(func() bool { return !oauthManaged.Get() })
+
+		myui.Show(oauthManaged, func() {
+			myui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				myui.Text("此账号使用 OAuth 2.0。若连接失败可重新登录刷新令牌。").Style(
+					s.FontSize(12), s.LineHeight(1.45), s.TextColor(uiTextMutedCol()),
+				)
+				renderArcActionButton(ArcActionButtonSpec{
+					State:        m.imapSaveState,
+					Variant:      ArcBtnSecondary,
+					Height:       34,
+					PaddingX:     16,
+					FontSize:     12.5,
+					IconSize:     13,
+					IdleIcon:     icoExternalLink,
+					IdleLabel:    "重新 OAuth 登录",
+					PendingLabel: "等待授权…",
+					SuccessLabel: "已更新",
+					ErrorLabel:   "授权失败",
+					OnClick: func() {
+						m.RenewManagedOAuth()
+					},
+				})
+			})
+		})
+		myui.Show(pwManaged, func() {
+			renderLabeledInput("授权码 / 密码", "留空则保持原密码不变", m.imapPassword, true)
+		})
 
 		renderAccountServers(m, true)
 
@@ -2163,11 +2211,100 @@ func renderEditAccountPane(m *MailModel) {
 	})
 }
 
+func accountIconPresetLabel(id mail.ProviderType) string {
+	id = mail.NormalizeIconPreset(id)
+	for _, preset := range mail.IconPresets() {
+		if preset.ID == id {
+			return preset.Label
+		}
+	}
+	return "通用"
+}
+
+// renderAccountIconPicker 自定义 IMAP 账号的预设品牌图标：当前图标 + 下拉选择（仅 ProviderIMAP 展示）。
+func renderAccountIconPicker(m *MailModel) {
+	customIMAP := myui.NewMemo(func() bool { return m.addProviderType.Get() == mail.ProviderIMAP })
+	myui.Show(customIMAP, func() {
+		smartisan := isSmartisanUI()
+		myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			myui.Text("账号图标").Style(s.FontSize(12), s.TextColor(uiTextSecondaryCol()))
+
+			sel := myui.SelectBase(m.imapIconPreset)
+			sel.Trigger.Label("账号图标").Style(
+				s.Width(220), s.Height(36), s.Padding(0, 10),
+				s.Align(s.Center), s.Gap(8),
+				s.Cursor(s.CursorPointer),
+				smInputAttr(smartisan, 8),
+				s.Hover(s.BorderColor(colArcSelBorder)),
+				s.Pressed(s.Scale(0.985)),
+				myui.Animate(trTactile),
+			).Children(func() {
+				myui.DynamicOn(m.imapIconPreset.Get, func(pt mail.ProviderType) {
+					renderProviderBadge(mail.NormalizeIconPreset(pt), 20)
+				})
+				myui.Text(func() string {
+					return accountIconPresetLabel(m.imapIconPreset.Get())
+				}).Style(
+					s.Grow(1), s.MinWidth(0), s.FontSize(13),
+					s.TextColor(uiTextPrimaryCol()), s.SingleLine(true),
+				)
+				myui.Icon(icoChevronDown).Style(
+					s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(uiTextSecondaryCol()),
+				)
+			})
+
+			sel.Popup(func(panel myui.Element) {
+				styleArcPopover(panel, 220)
+				hoverBg := colSubtleBg
+				selectedBg := colAccentSoft
+				if smartisan {
+					hoverBg = smCardHover
+					selectedBg = smCardSelected
+				}
+				myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(280)).Children(func() {
+					myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						for _, preset := range mail.IconPresets() {
+							id := preset.ID
+							label := preset.Label
+							sel.Item(id).Label(label).Style(
+								s.Width(s.Fill), s.Height(32), s.Padding(0, 8),
+								s.Radius(7), s.Align(s.Center), s.Gap(8),
+								s.Cursor(s.CursorPointer),
+								s.Background(func() s.Color {
+									if m.imapIconPreset.Get() == id {
+										return selectedBg
+									}
+									return s.Transparent
+								}),
+								s.Hover(s.Background(hoverBg)),
+								s.Focused(s.Background(hoverBg)),
+							).Children(func() {
+								renderProviderBadge(id, 18)
+								myui.Text(label).Style(
+									s.Grow(1), s.MinWidth(0), s.FontSize(12.5),
+									s.TextColor(uiTextPrimaryCol()), s.SingleLine(true),
+								)
+								myui.Show(func() bool { return m.imapIconPreset.Get() == id }, func() {
+									myui.Icon(icoCheck).Style(
+										s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(uiAccentCol()),
+									)
+								})
+							})
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
 // providerCardMeta 返回服务商选择卡片上展示的精炼标题与域名/协议副标。
 func providerCardMeta(pt mail.ProviderType, fallback string) (name, domain string) {
 	switch pt {
 	case mail.ProviderGmail:
 		return "Gmail", "gmail.com"
+	case mail.ProviderOutlook:
+		return "Outlook", "live.com"
 	case mail.ProviderQQ:
 		return "QQ 邮箱", "qq.com"
 	case mail.Provider163:
@@ -2376,6 +2513,8 @@ func renderAddProviderForm(m *MailModel, preset mail.ProviderPreset) {
 		emailPlaceholder = "name@gmail.com"
 		passLabel = "应用专用密码"
 		passPlaceholder = "输入 16 位应用专用密码"
+	case mail.ProviderOutlook:
+		emailPlaceholder = "name@outlook.com"
 	case mail.ProviderQQ:
 		emailPlaceholder = "name@qq.com"
 		passLabel = "授权码"
@@ -2433,28 +2572,96 @@ func renderAddProviderForm(m *MailModel, preset mail.ProviderPreset) {
 			renderLabeledInput("发件人名称", "例如：Alex", m.imapDisplayName, false)
 		})
 
-		renderLabeledInput(passLabel, passPlaceholder, m.imapPassword, true)
+		renderAccountIconPicker(m)
 
-		renderAccountServers(m, false)
+		useAppPw := myui.NewMemo(func() bool {
+			return preset.IsOAuth && preset.Type == mail.ProviderGmail && m.imapUseAppPassword.Get()
+		})
+		showOAuth := myui.NewMemo(func() bool {
+			return preset.IsOAuth && !useAppPw.Get()
+		})
+		showPassword := myui.NewMemo(func() bool {
+			return !preset.IsOAuth || useAppPw.Get()
+		})
+
+		myui.Show(showOAuth, func() {
+			myui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				myui.Text("使用 OAuth 2.0 在浏览器中登录，无需输入账号密码。").Style(
+					s.FontSize(12), s.LineHeight(1.45), s.TextColor(uiTextMutedCol()),
+				)
+				myui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					renderArcActionButton(ArcActionButtonSpec{
+						State:        m.imapAddState,
+						Variant:      ArcBtnPrimary,
+						Height:       36,
+						PaddingX:     18,
+						FontSize:     13,
+						IconSize:     13.5,
+						IdleIcon:     icoExternalLink,
+						IdleLabel:    "浏览器登录并添加",
+						PendingLabel: "等待授权…",
+						SuccessLabel: "添加成功",
+						ErrorLabel:   "授权失败",
+						OnClick: func() {
+							m.SubmitOAuthAccount()
+						},
+					})
+					if preset.Type == mail.ProviderGmail {
+						myui.Row().Style(
+							secondaryBtnAttr(), s.Height(36), s.Padding(0, 14), centerBoth,
+							s.Cursor(s.CursorPointer),
+						).OnClick(func() {
+							m.imapUseAppPassword.Set(true)
+							m.imapError.Set("")
+						}).Children(func() {
+							myui.Text("改用应用专用密码").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()))
+						})
+					}
+				})
+			})
+		})
+
+		myui.Show(showPassword, func() {
+			if preset.IsOAuth && preset.Type == mail.ProviderGmail {
+				myui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+					myui.Text(passLabel).Style(s.FontSize(12), s.TextColor(uiTextSecondaryCol()))
+					myui.Row().Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+						m.imapUseAppPassword.Set(false)
+						m.imapPassword.Set("")
+						m.imapError.Set("")
+					}).Children(func() {
+						myui.Text("改回 OAuth 登录").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colAccentBlue))
+					})
+				})
+			}
+			renderLabeledInput(passLabel, passPlaceholder, m.imapPassword, true)
+			renderAccountServers(m, false)
+		})
+
+		myui.Show(showOAuth, func() {
+			renderAccountServers(m, false)
+		})
 
 		renderAccountStatusBanner(m)
 
-		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
-			renderArcActionButton(ArcActionButtonSpec{
-				State:        m.imapAddState,
-				Variant:      ArcBtnPrimary,
-				Height:       36,
-				PaddingX:     20,
-				FontSize:     13,
-				IconSize:     13.5,
-				IdleIcon:     icoServer,
-				IdleLabel:    "验证并添加",
-				PendingLabel: "正在验证…",
-				SuccessLabel: "添加成功",
-				ErrorLabel:   "连接失败",
-				OnClick: func() {
-					m.SubmitIMAPAccount()
-				},
+		myui.Show(showPassword, func() {
+			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+				renderArcActionButton(ArcActionButtonSpec{
+					State:        m.imapAddState,
+					Variant:      ArcBtnPrimary,
+					Height:       36,
+					PaddingX:     20,
+					FontSize:     13,
+					IconSize:     13.5,
+					IdleIcon:     icoServer,
+					IdleLabel:    "验证并添加",
+					PendingLabel: "正在验证…",
+					SuccessLabel: "添加成功",
+					ErrorLabel:   "连接失败",
+					OnClick: func() {
+						m.SubmitIMAPAccount()
+					},
+				})
 			})
 		})
 	})
@@ -3377,7 +3584,7 @@ func renderSettingsComposeTab(m *MailModel) {
 						myui.Row().Style(acctPillSt).Tooltip(acct.Email).OnClick(func() {
 							m.SelectSignatureAccount(acct.ID)
 						}).Children(func() {
-							renderProviderBadge(acct.Provider, 15)
+							renderAccountBadge(m, acct, 15)
 							myui.Text(label).Style(
 								s.FontSize(12.5),
 								s.FontWeight(func() s.Weight {
@@ -4808,7 +5015,7 @@ func renderSettingsStorageTab(m *MailModel) {
 									myui.Text(item.Message.Subject).Style(
 										s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()), s.SingleLine(true),
 									)
-									myui.Text(item.Message.FromName + " · " + shortDate).Style(
+									myui.Text(item.Message.FromName+" · "+shortDate).Style(
 										s.FontSize(11.5), s.TextColor(uiTextMutedCol()), s.SingleLine(true),
 									)
 								})
@@ -4828,7 +5035,7 @@ func renderSettingsStorageTab(m *MailModel) {
 											)
 										}
 										myui.Row().Style(attTagSt).Children(func() {
-											myui.Text(strconv.Itoa(item.AttachCount) + " 附件").Style(s.FontSize(10.5), s.TextColor(uiTextSecondaryCol()))
+											myui.Text(strconv.Itoa(item.AttachCount)+" 附件").Style(s.FontSize(10.5), s.TextColor(uiTextSecondaryCol()))
 										})
 									}
 									sizeCol := colAccentIndigo
@@ -5029,7 +5236,7 @@ func renderSettingsAccountsTab(m *MailModel) {
 								s.Align(s.Center), s.Justify(s.SpaceBetween),
 							).Children(func() {
 								myui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
-									renderProviderBadge(ac.Provider, 22)
+									renderAccountBadge(m, ac, 22)
 									myui.Column().Style(s.Gap(1)).Children(func() {
 										myui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 											myui.Text(accountSidebarTitle(ac)).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()))

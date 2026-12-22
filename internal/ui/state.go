@@ -109,15 +109,15 @@ type MailModel struct {
 	stopCh               chan struct{}
 
 	// 核心数据信号
-	accounts        *myui.Signal[[]mail.AccountConfig]
-	foldersByAcct   *myui.Signal[map[string][]mail.Folder]
-	messages        *myui.Signal[[]mail.Message]
-	isDemoMode      *myui.Signal[bool]
-	activeScope     *myui.Signal[NavScope]
-	activeView      *myui.Signal[QuickViewID]
-	activeAccountID *myui.Signal[string] // "" 表示全部账号
-	activeFolderID  *myui.Signal[string] // ScopeAccountFolder 时表示具体某账号的远端文件夹 ID
-	activeFolderTxt *myui.Signal[string]
+	accounts          *myui.Signal[[]mail.AccountConfig]
+	foldersByAcct     *myui.Signal[map[string][]mail.Folder]
+	messages          *myui.Signal[[]mail.Message]
+	isDemoMode        *myui.Signal[bool]
+	activeScope       *myui.Signal[NavScope]
+	activeView        *myui.Signal[QuickViewID]
+	activeAccountID   *myui.Signal[string] // "" 表示全部账号
+	activeFolderID    *myui.Signal[string] // ScopeAccountFolder 时表示具体某账号的远端文件夹 ID
+	activeFolderTxt   *myui.Signal[string]
 	searchQuery       *myui.Signal[string]
 	localSearchQuery  *myui.Signal[string]
 	localSearchHits   *myui.Signal[map[string]bool]
@@ -129,8 +129,8 @@ type MailModel struct {
 	selectedIDs       *myui.Signal[map[string]bool]
 	multiSelectMode   *myui.Signal[bool]
 	selectionAnchorID string
-	readerScroll     *myui.ScrollState
-	listScrollReq    *myui.Signal[listScrollRequest]
+	readerScroll      *myui.ScrollState
+	listScrollReq     *myui.Signal[listScrollRequest]
 	folderLoadingMore *myui.Signal[bool]
 	folderHasMore     *myui.Signal[bool]
 	folderTotalCount  *myui.Signal[int]
@@ -174,29 +174,32 @@ type MailModel struct {
 	expandedAcct *myui.Signal[map[string]bool]
 
 	// 外观、阅读与邮箱偏好（themeMode: "system" | "light" | "dark"，uiStyle: "smartisan" | "classic"）
-	themeMode           *myui.Signal[string]
-	uiStyle             *myui.Signal[string]
-	darkMode            *myui.Signal[bool]
-	listDensity         *myui.Signal[string] // "comfortable" | "compact"
-	autoSyncMinutes     *myui.Signal[int]    // 0 / 1 / 3 / 5 / 15
-	syncLimit           *myui.Signal[int]    // 30 / 50 / 100 / 200（默认 50）
-	groupByThread       *myui.Signal[bool]
-	markReadOnOpen      *myui.Signal[bool]
-	blockRemoteImages   *myui.Signal[bool]
-	includeQuoteOnReply *myui.Signal[bool]
-	confirmBeforeSend   *myui.Signal[bool]
-	confirmSendPending  *myui.Signal[bool]
-	signatureEnabled    *myui.Signal[bool]
-	signatureText       *myui.Signal[string]
-	sigEditAccountID    *myui.Signal[string]
-	accountSignatures   *myui.Signal[map[string]store.AccountSignature]
-	aiSummaryOpen       *myui.Signal[bool]
-	metaExpanded        *myui.Signal[bool]
-	preferPlainText     *myui.Signal[bool]
-	htmlBodyHeight      *myui.Signal[float32]
-	composeEditorHeight *myui.Signal[float32]
-	composeQuoteHeight  *myui.Signal[float32]
-	aggregatedSenders   *myui.Signal[map[string]bool]
+	themeMode                  *myui.Signal[string]
+	uiStyle                    *myui.Signal[string]
+	darkMode                   *myui.Signal[bool]
+	listDensity                *myui.Signal[string] // "comfortable" | "compact"
+	autoSyncMinutes            *myui.Signal[int]    // 0 / 1 / 3 / 5 / 15
+	syncLimit                  *myui.Signal[int]    // 30 / 50 / 100 / 200（默认 50）
+	groupByThread              *myui.Signal[bool]
+	markReadOnOpen             *myui.Signal[bool]
+	blockRemoteImages          *myui.Signal[bool]
+	includeQuoteOnReply        *myui.Signal[bool]
+	confirmBeforeSend          *myui.Signal[bool]
+	confirmSendPending         *myui.Signal[bool]
+	signatureEnabled           *myui.Signal[bool]
+	signatureText              *myui.Signal[string]
+	sigEditAccountID           *myui.Signal[string]
+	accountSignatures          *myui.Signal[map[string]store.AccountSignature]
+	aiSummaryOpen              *myui.Signal[bool]
+	metaExpanded               *myui.Signal[bool]
+	readerToRecipientsExpanded *myui.Signal[bool]
+	readerCcRecipientsExpanded *myui.Signal[bool]
+	readerPlainQuoteExpanded   *myui.Signal[bool]
+	preferPlainText            *myui.Signal[bool]
+	htmlBodyHeight             *myui.Signal[float32]
+	composeEditorHeight        *myui.Signal[float32]
+	composeQuoteHeight         *myui.Signal[float32]
+	aggregatedSenders          *myui.Signal[map[string]bool]
 
 	// AI 助手配置与摘要缓存
 	aiSettingsSubTab  *myui.Signal[string] // "provider" | "general"
@@ -235,19 +238,19 @@ type MailModel struct {
 	folderDialogBusy     *myui.Signal[bool]
 	folderDialogCallback func(mail.Folder)
 
-	autoRules           *myui.Signal[[]mail.AutoMoveRule]
-	folderOrders        *myui.Signal[map[string][]string]
-	rulesFilterAcctID   *myui.Signal[string]
-	ruleRunningID       *myui.Signal[string]
-	ruleDialogOpen      *myui.Signal[bool]
-	ruleDialogAcctID    *myui.Signal[string]
-	ruleDialogMatchType *myui.Signal[mail.AutoMoveRuleType]
-	ruleDialogValue     *myui.Signal[string]
-	ruleDialogDisplay   *myui.Signal[string]
-	ruleDialogTargetID  *myui.Signal[string]
-	ruleDialogApplyNow  *myui.Signal[bool]
-	ruleDialogErr       *myui.Signal[string]
-	ruleDialogBusy      *myui.Signal[bool]
+	autoRules            *myui.Signal[[]mail.AutoMoveRule]
+	folderOrders         *myui.Signal[map[string][]string]
+	rulesFilterAcctID    *myui.Signal[string]
+	ruleRunningID        *myui.Signal[string]
+	ruleDialogOpen       *myui.Signal[bool]
+	ruleDialogAcctID     *myui.Signal[string]
+	ruleDialogMatchType  *myui.Signal[mail.AutoMoveRuleType]
+	ruleDialogValue      *myui.Signal[string]
+	ruleDialogDisplay    *myui.Signal[string]
+	ruleDialogTargetID   *myui.Signal[string]
+	ruleDialogApplyNow   *myui.Signal[bool]
+	ruleDialogErr        *myui.Signal[string]
+	ruleDialogBusy       *myui.Signal[bool]
 	hoveredMessageID     *myui.Signal[string]
 	toolbarHoveredID     *myui.Signal[string]
 	toolbarConfirmID     *myui.Signal[string]
@@ -290,42 +293,42 @@ type MailModel struct {
 	cleanupConfirmPerm  *myui.Signal[bool]
 
 	// 弹出菜单
-	composeMenuOpen *myui.Signal[bool]
-	sortMenuOpen    *myui.Signal[bool]
+	composeMenuOpen        *myui.Signal[bool]
+	sortMenuOpen           *myui.Signal[bool]
 	filterMenuOpen         *myui.Signal[bool]
 	clearFolderMenuOpen    *myui.Signal[bool]
 	clearFolderConfirmMode *myui.Signal[string] // "" | "trash" | "permanent"
 	clearFolderBusy        *myui.Signal[bool]
 	canClearCurrentFolder  *myui.Memo[bool]
 	currentFolderIsTrash   *myui.Memo[bool]
-	snoozeMenuOpen  *myui.Signal[bool]
-	moreMenuOpen    *myui.Signal[bool]
+	snoozeMenuOpen         *myui.Signal[bool]
+	moreMenuOpen           *myui.Signal[bool]
 
 	// 撰写 / 回复 / 转发标准邮件弹窗
-	composeOpen         *myui.Signal[bool]
-	composeFromMenuOpen *myui.Signal[bool]
-	composeTitle        *myui.Signal[string] // "新建邮件" | "回复" | "回复全部" | "转发"
-	composeFromID       *myui.Signal[string]
-	composeTo           *myui.Signal[string]
-	composeCc           *myui.Signal[string]
-	composeSubject      *myui.Signal[string]
+	composeOpen           *myui.Signal[bool]
+	composeFromMenuOpen   *myui.Signal[bool]
+	composeTitle          *myui.Signal[string] // "新建邮件" | "回复" | "回复全部" | "转发"
+	composeFromID         *myui.Signal[string]
+	composeTo             *myui.Signal[string]
+	composeCc             *myui.Signal[string]
+	composeSubject        *myui.Signal[string]
 	composeBody           *myui.Signal[string]
 	composeBodyHTML       *myui.Signal[string]
 	composeMentionContext *myui.Signal[string]
 	composeEditorSeq      *myui.Signal[uint64]
 	composeQuotedHeader   *myui.Signal[string]
-	composeQuotedMeta   *myui.Signal[string]
-	composeQuotedBody   *myui.Signal[string]
-	composeQuotedHTML   *myui.Signal[string]
-	composeIncludeQuote *myui.Signal[bool]
-	composeInReplyTo     *myui.Signal[string]
-	composeReferences    *myui.Signal[string]
-	composeThreadID      *myui.Signal[string]
-	composeSending     *myui.Signal[bool]
-	composeSigEnabled  *myui.Signal[bool]
-	composeSigText     *myui.Signal[string]
-	composeAttachments *myui.Signal[[]mail.OutgoingAttachment]
-	composeDraftSource *mail.Message
+	composeQuotedMeta     *myui.Signal[string]
+	composeQuotedBody     *myui.Signal[string]
+	composeQuotedHTML     *myui.Signal[string]
+	composeIncludeQuote   *myui.Signal[bool]
+	composeInReplyTo      *myui.Signal[string]
+	composeReferences     *myui.Signal[string]
+	composeThreadID       *myui.Signal[string]
+	composeSending        *myui.Signal[bool]
+	composeSigEnabled     *myui.Signal[bool]
+	composeSigText        *myui.Signal[string]
+	composeAttachments    *myui.Signal[[]mail.OutgoingAttachment]
+	composeDraftSource    *mail.Message
 
 	// 邮箱账号管理大弹窗（左侧账号列表 + 右侧编辑/新建配置）
 	manageAccountsOpen *myui.Signal[bool]
@@ -333,9 +336,11 @@ type MailModel struct {
 	addProviderType    *myui.Signal[mail.ProviderType]
 	imapEmail          *myui.Signal[string]
 	imapPassword       *myui.Signal[string]
+	imapUseAppPassword *myui.Signal[bool] // Gmail：使用应用专用密码而非 OAuth
 	imapDisplayName    *myui.Signal[string]
 	imapLabel          *myui.Signal[string]
 	imapColorHex       *myui.Signal[string]
+	imapIconPreset     *myui.Signal[mail.ProviderType]
 	imapIsDefault      *myui.Signal[bool]
 	imapHost           *myui.Signal[string]
 	imapPort           *myui.Signal[string]
@@ -351,19 +356,19 @@ type MailModel struct {
 	imapSuccess        *myui.Signal[string]
 
 	// 设置与关于/在线更新弹窗（左右分栏）
-	settingsOpen           *myui.Signal[bool]
-	settingsTab            *myui.Signal[string] // "general" | "reading" | "compose" | "ai" | "accounts" | "storage" | "about"
-	settingsAccountsMode   *myui.Signal[string] // "" 列表 | "add" 页内添加 | "edit" 页内编辑
-	notifyEnabled          *myui.Signal[bool]
-	notifySystem           *myui.Signal[bool]
-	notifyInAppPopup       *myui.Signal[bool]
-	notifyPreview          *myui.Signal[bool]
-	notifySound            *myui.Signal[bool]
-	notifySysSupported     *myui.Signal[bool]
-	notifyTestState        *myui.Signal[ActionBtnState]
-	notifyTestMsg          *myui.Signal[string]
-	notifyTestErr          *myui.Signal[string]
-	proxy                  *proxySettingsState
+	settingsOpen            *myui.Signal[bool]
+	settingsTab             *myui.Signal[string] // "general" | "reading" | "compose" | "ai" | "accounts" | "storage" | "about"
+	settingsAccountsMode    *myui.Signal[string] // "" 列表 | "add" 页内添加 | "edit" 页内编辑
+	notifyEnabled           *myui.Signal[bool]
+	notifySystem            *myui.Signal[bool]
+	notifyInAppPopup        *myui.Signal[bool]
+	notifyPreview           *myui.Signal[bool]
+	notifySound             *myui.Signal[bool]
+	notifySysSupported      *myui.Signal[bool]
+	notifyTestState         *myui.Signal[ActionBtnState]
+	notifyTestMsg           *myui.Signal[string]
+	notifyTestErr           *myui.Signal[string]
+	proxy                   *proxySettingsState
 	updatePolicy            *myui.Signal[string] // "auto_restart" | "auto_download" | "check_only" | "manual"
 	updateAutoRestartState  *myui.Signal[string] // "" | "scheduled" | "deferred"
 	checkingUpdateSig       *myui.Signal[bool]
@@ -387,7 +392,7 @@ type MailModel struct {
 	autoRestartDismissedVer string
 	autoRestartDelay        time.Duration
 	updateMarkdownOpts      markdown.Options
-	aiMarkdownOpts         markdown.Options
+	aiMarkdownOpts          markdown.Options
 
 	// ⌘K 命令面板、Toast 与右上角实时新邮件通知卡片
 	palette           *command.State
@@ -399,14 +404,14 @@ type MailModel struct {
 	savedAttachPaths  map[string]string
 
 	// 外部钩子（真机运行时注入）
-	onThemeModeChange func(mode string)
-	onUIStyleChange   func(style string)
-	onThemeChange     func(dark bool)
-	onUnreadChange    func(unread int)
-	onTrayStateChange func()
-	onLoadHTML                func(html string, dark bool)
-	onLoadMessageHTML         func(msg mail.Message, dark bool)
-	onReleaseHTMLView         func()
+	onThemeModeChange           func(mode string)
+	onUIStyleChange             func(style string)
+	onThemeChange               func(dark bool)
+	onUnreadChange              func(unread int)
+	onTrayStateChange           func()
+	onLoadHTML                  func(html string, dark bool)
+	onLoadMessageHTML           func(msg mail.Message, dark bool)
+	onReleaseHTMLView           func()
 	onLoadComposeQuoteHTML      func(html string, dark bool)
 	onReleaseComposeQuoteView   func()
 	onOpenComposeEditor         func(initialHTML, initialPlain string, dark, smartisan bool)
@@ -419,13 +424,13 @@ type MailModel struct {
 	onMenuSync                  func()
 
 	// 联系人往来邮件弹窗与独立通讯录管理
-	contactDialogOpen      *myui.Signal[bool]
-	contactDialogName      *myui.Signal[string]
-	contactDialogEmail     *myui.Signal[string]
-	contactDialogSearch    *myui.Signal[string]
-	contactSearchQuery     *myui.Signal[string]
-	contactSearchHits      *myui.Signal[map[string]bool]
-	contacts               *contactsState
+	contactDialogOpen   *myui.Signal[bool]
+	contactDialogName   *myui.Signal[string]
+	contactDialogEmail  *myui.Signal[string]
+	contactDialogSearch *myui.Signal[string]
+	contactSearchQuery  *myui.Signal[string]
+	contactSearchHits   *myui.Signal[map[string]bool]
+	contacts            *contactsState
 
 	// 本地 FTS5 搜索与云端搜索防抖及并发取消控制（仅在用户输入/回车搜索时临时运行，零常驻轮询）
 	localSearchMu       sync.Mutex
@@ -445,13 +450,13 @@ type MailModel struct {
 	snoozeSeq   uint64
 
 	// 主窗口上次大小、位置与最大化状态记忆（重启后精确还原）
-	winGeomMu   sync.Mutex
-	winWidth    int
-	winHeight   int
-	winX        int
-	winY        int
-	winHasPos   bool
-	winMaxed    bool
+	winGeomMu sync.Mutex
+	winWidth  int
+	winHeight int
+	winX      int
+	winY      int
+	winHasPos bool
+	winMaxed  bool
 
 	// 派生 Memo
 	sidebarBadges       *myui.Memo[sidebarBadgeIndex]
@@ -720,258 +725,263 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 	initSigCfg := initAcctSigs[initSigEditAcct]
 
 	m := &MailModel{
-		engine:                 engine,
-		htmlView:               myui.NewSignal[*mygo.WebView](nil),
-		composeEditorView:      myui.NewSignal[*mygo.WebView](nil),
-		composeQuoteView:       myui.NewSignal[*mygo.WebView](nil),
-		stopCh:                 make(chan struct{}),
-		demoLocked:             demo,
-		accounts:               myui.NewSignalFunc(initAccts, nil),
-		foldersByAcct:          myui.NewSignalFunc(foldersMap, nil),
-		messages:               myui.NewSignalFunc(initMsgs, nil),
-		isDemoMode:             myui.NewSignal(demo),
-		activeScope:            myui.NewSignal(ScopeQuick),
-		activeView:             myui.NewSignal(ViewAllInbox),
-		activeAccountID:        myui.NewSignal(""),
-		activeFolderID:         myui.NewSignal(""),
-		activeFolderTxt:        myui.NewSignal(""),
-		searchQuery:            myui.NewSignal(""),
-		localSearchQuery:       myui.NewSignal(""),
-		localSearchHits:        myui.NewSignalFunc(map[string]bool{}, nil),
-		remoteSearchBusy:       myui.NewSignal(false),
-		remoteSearchQuery:      myui.NewSignal(""),
-		remoteSearchHits:       myui.NewSignalFunc(map[string]bool{}, nil),
-		selectedID:             myui.NewSignal(initSelected),
-		activeReaderID:         myui.NewSignal(initSelected),
-		selectedIDs:            myui.NewSignalFunc(map[string]bool{}, nil),
-		multiSelectMode:        myui.NewSignal(false),
-		selectionAnchorID:      initSelected,
-		readerScroll:           myui.NewScrollState(),
-		listScrollReq:          myui.NewSignal(listScrollRequest{}),
-		folderLoadingMore:      myui.NewSignal(false),
-		folderHasMore:          myui.NewSignal(false),
-		folderTotalCount:       myui.NewSignal(0),
-		filterOnlyUnread:       myui.NewSignal(false),
-		filterOnlyAttach:       myui.NewSignal(false),
-		filterOnlyStar:         myui.NewSignal(false),
-		unreadStickyIDs:        myui.NewSignalFunc(map[string]bool{}, nil),
-		sortMode:               myui.NewSignal("newest"),
-		syncing:                myui.NewSignal(false),
-		syncStatus:             myui.NewSignal(""),
-		syncFolderCounts:       map[string]int{},
-		syncRoleCounts:         map[mail.FolderRole]int{},
-		syncingFolders:         myui.NewSignalFunc(map[string]bool{}, nil),
-		syncingRoles:           myui.NewSignalFunc(map[mail.FolderRole]bool{}, nil),
-		syncingGlobalInbox:     myui.NewSignal(false),
-		refreshAngle:           myui.NewSignal[float32](0),
-		fullSyncActive:         myui.NewSignal(false),
-		fullSyncScopeKey:       myui.NewSignal(""),
-		fullSyncSynced:         myui.NewSignal(0),
-		fullSyncTotal:          myui.NewSignal(0),
-		sidebarWidth:           myui.NewSignal(prefs.SidebarWidth),
-		listWidth:              myui.NewSignal(prefs.ListWidth),
-		expandedAcct:           myui.NewSignalFunc(initExpanded, nil),
-		themeMode:              myui.NewSignal(initThemeMode),
-		uiStyle:                myui.NewSignal(initUIStyle),
-		darkMode:               myui.NewSignal(initDark),
-		listDensity:            myui.NewSignal(initDensity),
-		autoSyncMinutes:        myui.NewSignal(initAutoSync),
-		syncLimit:              myui.NewSignal(initSyncLimit),
-		groupByThread:          myui.NewSignal(prefs.GroupByThread),
-		markReadOnOpen:         myui.NewSignal(prefs.MarkReadOnOpen),
-		blockRemoteImages:      myui.NewSignal(prefs.BlockRemoteImages),
-		includeQuoteOnReply:    myui.NewSignal(prefs.IncludeQuoteOnReply),
-		confirmBeforeSend:      myui.NewSignal(prefs.ConfirmBeforeSend),
-		confirmSendPending:     myui.NewSignal(false),
-		signatureEnabled:       myui.NewSignal(initSigCfg.Enabled),
-		signatureText:          myui.NewSignal(initSigCfg.Text),
-		sigEditAccountID:       myui.NewSignal(initSigEditAcct),
-		accountSignatures:      myui.NewSignalFunc(initAcctSigs, nil),
-		aiSummaryOpen:          myui.NewSignal(false),
-		metaExpanded:           myui.NewSignal(true),
-		preferPlainText:        myui.NewSignal(prefs.PreferPlainText),
-		htmlBodyHeight:         myui.NewSignal[float32](540),
-		composeEditorHeight:    myui.NewSignal[float32](180),
-		composeQuoteHeight:     myui.NewSignal[float32](360),
-		aggregatedSenders:      myui.NewSignalFunc(prefs.AggregatedSenders, nil),
-		winWidth:               prefs.WindowWidth,
-		winHeight:              prefs.WindowHeight,
-		winX:                   prefs.WindowX,
-		winY:                   prefs.WindowY,
-		winHasPos:              prefs.WindowHasPos,
-		winMaxed:               prefs.WindowMaximized,
-		aiSettingsSubTab:       myui.NewSignal("provider"),
-		savedAIProvider:        initAIProvider,
-		savedAIBaseURL:         initAIBaseURL,
-		savedAIModel:           initAIModel,
-		aiProviderConfigs:      initAIProviderConfigs,
-		aiFetchedModels:        map[string][]string{},
-		aiProvider:             myui.NewSignal(initAIProvider),
-		aiBaseURL:              myui.NewSignal(initAIBaseURL),
-		aiModel:                myui.NewSignal(initAIModel),
-		aiAPIKeyInput:          myui.NewSignal(""),
-		aiShowAPIKey:           myui.NewSignal(false),
-		aiKeyConfigured:        myui.NewSignal(initAIConfigured),
-		aiLanguage:             myui.NewSignal(initAILang),
-		aiStyle:                myui.NewSignal(initAIStyle),
-		aiAutoSummary:          myui.NewSignal(prefs.AIAutoSummary),
-		aiCustomPrompt:         myui.NewSignal(prefs.AICustomPrompt),
-		aiAvailableModels:      myui.NewSignalFunc([]string(nil), slices.Equal),
-		aiModelsLoading:        myui.NewSignal(false),
-		aiModelsErr:            myui.NewSignal(""),
-		aiModelFilter:          myui.NewSignal(""),
-		aiTesting:              myui.NewSignal(false),
-		aiTestMsg:              myui.NewSignal(""),
-		aiTestErr:              myui.NewSignal(""),
-		aiSummaries:            myui.NewSignalFunc(map[string]ai.SummaryResult{}, nil),
-		aiSummaryLoading:       myui.NewSignal(false),
-		aiSummaryErr:           myui.NewSignal(""),
-		contextMenu:            newMailContextMenuState(),
-		sidebarMenu:            newSidebarContextMenuState(),
-		folderDialogOpen:       myui.NewSignal(false),
-		folderDialogMode:       myui.NewSignal("create"),
-		folderDialogAcctID:     myui.NewSignal(""),
-		folderDialogFolderID:   myui.NewSignal(""),
-		folderDialogOldName:    myui.NewSignal(""),
-		folderDialogName:       myui.NewSignal(""),
-		folderDialogErr:        myui.NewSignal(""),
-		folderDialogBusy:       myui.NewSignal(false),
-		autoRules:              myui.NewSignalFunc(initAutoRules(engine), slices.Equal),
-		folderOrders:           myui.NewSignalFunc(cloneFolderOrders(prefs.FolderOrders), nil),
-		rulesFilterAcctID:      myui.NewSignal(""),
-		ruleRunningID:          myui.NewSignal(""),
-		ruleDialogOpen:         myui.NewSignal(false),
-		ruleDialogAcctID:       myui.NewSignal(""),
-		ruleDialogMatchType:    myui.NewSignal(mail.RuleMatchSender),
-		ruleDialogValue:        myui.NewSignal(""),
-		ruleDialogDisplay:      myui.NewSignal(""),
-		ruleDialogTargetID:     myui.NewSignal(""),
-		ruleDialogApplyNow:     myui.NewSignal(true),
-		ruleDialogErr:          myui.NewSignal(""),
-		ruleDialogBusy:         myui.NewSignal(false),
-		attachContextMenu:      newAttachmentContextMenuState(),
-		savedAttachPaths:       map[string]string{},
-		hoveredMessageID:       myui.NewSignal(""),
-		toolbarHoveredID:       myui.NewSignal(""),
-		toolbarConfirmID:       myui.NewSignal(""),
-		listToolbarHoveredID:   myui.NewSignal(""),
-		listToolbarConfirmID:   myui.NewSignal(""),
-		sidebarConfirmID:       myui.NewSignal(""),
-		composeSendState:       myui.NewSignal(ActionIdle),
-		composeDraftState:      myui.NewSignal(ActionIdle),
-		aiModelsState:          myui.NewSignal(ActionIdle),
-		aiTestState:            myui.NewSignal(ActionIdle),
-		aiSaveState:            myui.NewSignal(ActionIdle),
-		aiPromptSaveState:      myui.NewSignal(ActionIdle),
-		imapTestState:          myui.NewSignal(ActionIdle),
-		imapSaveState:          myui.NewSignal(ActionIdle),
-		imapAddState:           myui.NewSignal(ActionIdle),
-		updateCheckState:       myui.NewSignal(ActionIdle),
-		cleanupTrashState:      myui.NewSignal(ActionIdle),
-		cleanupPermState:       myui.NewSignal(ActionIdle),
-		sigSaveState:           myui.NewSignal(ActionIdle),
-		cacheClearState:        myui.NewSignal(ActionIdle),
-		logClearState:          myui.NewSignal(ActionIdle),
-		storageStats:           myui.NewSignal(initStorage),
-		cleanupAccountID:       myui.NewSignal(""),
-		cleanupMode:            myui.NewSignal(mail.CleanupModeLarge),
-		cleanupMinSizeMB:       myui.NewSignal(1),
-		cleanupOlderDays:       myui.NewSignal(0),
-		cleanupSkipStarred:     myui.NewSignal(true),
-		cleanupSelectedIDs:     myui.NewSignalFunc(map[string]bool{}, nil),
-		cleanupRunning:         myui.NewSignal(false),
-		cleanupProgressText:    myui.NewSignal(""),
-		cleanupConfirmPerm:     myui.NewSignal(false),
-		composeMenuOpen:        myui.NewSignal(false),
-		sortMenuOpen:           myui.NewSignal(false),
-		filterMenuOpen:         myui.NewSignal(false),
-		clearFolderMenuOpen:    myui.NewSignal(false),
-		clearFolderConfirmMode: myui.NewSignal(""),
-		clearFolderBusy:        myui.NewSignal(false),
-		snoozeMenuOpen:         myui.NewSignal(false),
-		moreMenuOpen:           myui.NewSignal(false),
-		composeOpen:            myui.NewSignal(false),
-		composeFromMenuOpen:    myui.NewSignal(false),
-		composeTitle:           myui.NewSignal("新建邮件"),
-		composeFromID:          myui.NewSignal(defaultFrom),
-		composeTo:              myui.NewSignal(""),
-		composeCc:              myui.NewSignal(""),
-		composeSubject:         myui.NewSignal(""),
-		composeBody:            myui.NewSignal(""),
-		composeBodyHTML:        myui.NewSignal(""),
-		composeMentionContext:  myui.NewSignal(""),
-		composeEditorSeq:       myui.NewSignal[uint64](0),
-		composeQuotedHeader:    myui.NewSignal(""),
-		composeQuotedMeta:      myui.NewSignal(""),
-		composeQuotedBody:      myui.NewSignal(""),
-		composeQuotedHTML:      myui.NewSignal(""),
-		composeIncludeQuote:    myui.NewSignal(true),
-		composeInReplyTo:       myui.NewSignal(""),
-		composeReferences:      myui.NewSignal(""),
-		composeThreadID:        myui.NewSignal(""),
-		composeSending:         myui.NewSignal(false),
-		composeSigEnabled:      myui.NewSignal(false),
-		composeSigText:         myui.NewSignal(""),
-		composeAttachments:     myui.NewSignalFunc([]mail.OutgoingAttachment(nil), nil),
-		manageAccountsOpen:     myui.NewSignal(false),
-		manageSelectedID:       myui.NewSignal(""),
-		addProviderType:        myui.NewSignal(mail.ProviderGmail),
-		imapEmail:              myui.NewSignal(""),
-		imapPassword:           myui.NewSignal(""),
-		imapDisplayName:        myui.NewSignal(""),
-		imapLabel:              myui.NewSignal("Gmail"),
-		imapColorHex:           myui.NewSignal("#EA4335"),
-		imapIsDefault:          myui.NewSignal(false),
-		imapHost:               myui.NewSignal("imap.gmail.com"),
-		imapPort:               myui.NewSignal("993"),
-		imapTLS:                myui.NewSignal(mail.EncryptionTLS),
-		smtpHost:               myui.NewSignal("smtp.gmail.com"),
-		smtpPort:               myui.NewSignal("465"),
-		smtpTLS:                myui.NewSignal(mail.EncryptionTLS),
-		imapAdvancedOpen:       myui.NewSignal(false),
-		imapBusy:               myui.NewSignal(false),
-		imapTesting:            myui.NewSignal(false),
-		imapPendingHint:        myui.NewSignal(""),
-		imapError:              myui.NewSignal(""),
-		imapSuccess:            myui.NewSignal(""),
-		settingsOpen:           myui.NewSignal(false),
-		settingsTab:            myui.NewSignal("general"),
-		settingsAccountsMode:   myui.NewSignal(""),
-		notifyEnabled:          myui.NewSignal(prefs.NotifyEnabled),
-		notifySystem:           myui.NewSignal(prefs.NotifySystem),
-		notifyInAppPopup:       myui.NewSignal(prefs.NotifyInAppPopup),
-		notifyPreview:          myui.NewSignal(prefs.NotifyPreview),
-		notifySound:            myui.NewSignal(prefs.NotifySound),
-		notifySysSupported:     myui.NewSignal(true),
-		notifyTestState:        myui.NewSignal(ActionIdle),
-		notifyTestMsg:          myui.NewSignal(""),
-		notifyTestErr:          myui.NewSignal(""),
-		updatePolicy:           myui.NewSignal(normalizeUpdatePolicy(prefs.UpdatePolicy)),
-		updateAutoRestartState: myui.NewSignal(autoRestartStateNone),
-		checkingUpdateSig:      myui.NewSignal(false),
-		updateNativeEnabledSig: myui.NewSignal(false),
-		updateAvailableSig:     myui.NewSignal(""),
-		updateInstalledSig:     myui.NewSignal(false),
-		updateInstalledVerSig:  myui.NewSignal(""),
-		updateCanReinstallSig:  myui.NewSignal(false),
-		updateDownloadingSig:   myui.NewSignal(false),
-		updateDownloadedSig:    myui.NewSignal[int64](0),
-		updateTotalSig:         myui.NewSignal[int64](0),
-		updateMaxRatioSig:      myui.NewSignal[float64](0),
-		updateNotesSig:         myui.NewSignal(""),
-		updateExpandedVers:     myui.NewSignalFunc(map[string]bool{}, nil),
-		updateErrSig:           myui.NewSignal(""),
-		updateResultSig:        myui.NewSignal[*updater.CheckResult](nil),
-		autoRestartDelay:       updateAutoRestartDelay,
-		palette:                command.NewState(),
-		toastSig:               myui.NewSignal(toastEvent{}),
-		newMailPopup:           myui.NewSignal[*NewMailPopupItem](nil),
-		contactDialogOpen:      myui.NewSignal(false),
-		contactDialogName:      myui.NewSignal(""),
-		contactDialogEmail:     myui.NewSignal(""),
-		contactDialogSearch:    myui.NewSignal(""),
-		contactSearchQuery:     myui.NewSignal(""),
-		contactSearchHits:      myui.NewSignalFunc(map[string]bool{}, nil),
+		engine:                     engine,
+		htmlView:                   myui.NewSignal[*mygo.WebView](nil),
+		composeEditorView:          myui.NewSignal[*mygo.WebView](nil),
+		composeQuoteView:           myui.NewSignal[*mygo.WebView](nil),
+		stopCh:                     make(chan struct{}),
+		demoLocked:                 demo,
+		accounts:                   myui.NewSignalFunc(initAccts, nil),
+		foldersByAcct:              myui.NewSignalFunc(foldersMap, nil),
+		messages:                   myui.NewSignalFunc(initMsgs, nil),
+		isDemoMode:                 myui.NewSignal(demo),
+		activeScope:                myui.NewSignal(ScopeQuick),
+		activeView:                 myui.NewSignal(ViewAllInbox),
+		activeAccountID:            myui.NewSignal(""),
+		activeFolderID:             myui.NewSignal(""),
+		activeFolderTxt:            myui.NewSignal(""),
+		searchQuery:                myui.NewSignal(""),
+		localSearchQuery:           myui.NewSignal(""),
+		localSearchHits:            myui.NewSignalFunc(map[string]bool{}, nil),
+		remoteSearchBusy:           myui.NewSignal(false),
+		remoteSearchQuery:          myui.NewSignal(""),
+		remoteSearchHits:           myui.NewSignalFunc(map[string]bool{}, nil),
+		selectedID:                 myui.NewSignal(initSelected),
+		activeReaderID:             myui.NewSignal(initSelected),
+		selectedIDs:                myui.NewSignalFunc(map[string]bool{}, nil),
+		multiSelectMode:            myui.NewSignal(false),
+		selectionAnchorID:          initSelected,
+		readerScroll:               myui.NewScrollState(),
+		listScrollReq:              myui.NewSignal(listScrollRequest{}),
+		folderLoadingMore:          myui.NewSignal(false),
+		folderHasMore:              myui.NewSignal(false),
+		folderTotalCount:           myui.NewSignal(0),
+		filterOnlyUnread:           myui.NewSignal(false),
+		filterOnlyAttach:           myui.NewSignal(false),
+		filterOnlyStar:             myui.NewSignal(false),
+		unreadStickyIDs:            myui.NewSignalFunc(map[string]bool{}, nil),
+		sortMode:                   myui.NewSignal("newest"),
+		syncing:                    myui.NewSignal(false),
+		syncStatus:                 myui.NewSignal(""),
+		syncFolderCounts:           map[string]int{},
+		syncRoleCounts:             map[mail.FolderRole]int{},
+		syncingFolders:             myui.NewSignalFunc(map[string]bool{}, nil),
+		syncingRoles:               myui.NewSignalFunc(map[mail.FolderRole]bool{}, nil),
+		syncingGlobalInbox:         myui.NewSignal(false),
+		refreshAngle:               myui.NewSignal[float32](0),
+		fullSyncActive:             myui.NewSignal(false),
+		fullSyncScopeKey:           myui.NewSignal(""),
+		fullSyncSynced:             myui.NewSignal(0),
+		fullSyncTotal:              myui.NewSignal(0),
+		sidebarWidth:               myui.NewSignal(prefs.SidebarWidth),
+		listWidth:                  myui.NewSignal(prefs.ListWidth),
+		expandedAcct:               myui.NewSignalFunc(initExpanded, nil),
+		themeMode:                  myui.NewSignal(initThemeMode),
+		uiStyle:                    myui.NewSignal(initUIStyle),
+		darkMode:                   myui.NewSignal(initDark),
+		listDensity:                myui.NewSignal(initDensity),
+		autoSyncMinutes:            myui.NewSignal(initAutoSync),
+		syncLimit:                  myui.NewSignal(initSyncLimit),
+		groupByThread:              myui.NewSignal(prefs.GroupByThread),
+		markReadOnOpen:             myui.NewSignal(prefs.MarkReadOnOpen),
+		blockRemoteImages:          myui.NewSignal(prefs.BlockRemoteImages),
+		includeQuoteOnReply:        myui.NewSignal(prefs.IncludeQuoteOnReply),
+		confirmBeforeSend:          myui.NewSignal(prefs.ConfirmBeforeSend),
+		confirmSendPending:         myui.NewSignal(false),
+		signatureEnabled:           myui.NewSignal(initSigCfg.Enabled),
+		signatureText:              myui.NewSignal(initSigCfg.Text),
+		sigEditAccountID:           myui.NewSignal(initSigEditAcct),
+		accountSignatures:          myui.NewSignalFunc(initAcctSigs, nil),
+		aiSummaryOpen:              myui.NewSignal(false),
+		metaExpanded:               myui.NewSignal(false),
+		readerToRecipientsExpanded: myui.NewSignal(false),
+		readerCcRecipientsExpanded: myui.NewSignal(false),
+		readerPlainQuoteExpanded:   myui.NewSignal(false),
+		preferPlainText:            myui.NewSignal(prefs.PreferPlainText),
+		htmlBodyHeight:             myui.NewSignal[float32](540),
+		composeEditorHeight:        myui.NewSignal[float32](180),
+		composeQuoteHeight:         myui.NewSignal[float32](360),
+		aggregatedSenders:          myui.NewSignalFunc(prefs.AggregatedSenders, nil),
+		winWidth:                   prefs.WindowWidth,
+		winHeight:                  prefs.WindowHeight,
+		winX:                       prefs.WindowX,
+		winY:                       prefs.WindowY,
+		winHasPos:                  prefs.WindowHasPos,
+		winMaxed:                   prefs.WindowMaximized,
+		aiSettingsSubTab:           myui.NewSignal("provider"),
+		savedAIProvider:            initAIProvider,
+		savedAIBaseURL:             initAIBaseURL,
+		savedAIModel:               initAIModel,
+		aiProviderConfigs:          initAIProviderConfigs,
+		aiFetchedModels:            map[string][]string{},
+		aiProvider:                 myui.NewSignal(initAIProvider),
+		aiBaseURL:                  myui.NewSignal(initAIBaseURL),
+		aiModel:                    myui.NewSignal(initAIModel),
+		aiAPIKeyInput:              myui.NewSignal(""),
+		aiShowAPIKey:               myui.NewSignal(false),
+		aiKeyConfigured:            myui.NewSignal(initAIConfigured),
+		aiLanguage:                 myui.NewSignal(initAILang),
+		aiStyle:                    myui.NewSignal(initAIStyle),
+		aiAutoSummary:              myui.NewSignal(prefs.AIAutoSummary),
+		aiCustomPrompt:             myui.NewSignal(prefs.AICustomPrompt),
+		aiAvailableModels:          myui.NewSignalFunc([]string(nil), slices.Equal),
+		aiModelsLoading:            myui.NewSignal(false),
+		aiModelsErr:                myui.NewSignal(""),
+		aiModelFilter:              myui.NewSignal(""),
+		aiTesting:                  myui.NewSignal(false),
+		aiTestMsg:                  myui.NewSignal(""),
+		aiTestErr:                  myui.NewSignal(""),
+		aiSummaries:                myui.NewSignalFunc(map[string]ai.SummaryResult{}, nil),
+		aiSummaryLoading:           myui.NewSignal(false),
+		aiSummaryErr:               myui.NewSignal(""),
+		contextMenu:                newMailContextMenuState(),
+		sidebarMenu:                newSidebarContextMenuState(),
+		folderDialogOpen:           myui.NewSignal(false),
+		folderDialogMode:           myui.NewSignal("create"),
+		folderDialogAcctID:         myui.NewSignal(""),
+		folderDialogFolderID:       myui.NewSignal(""),
+		folderDialogOldName:        myui.NewSignal(""),
+		folderDialogName:           myui.NewSignal(""),
+		folderDialogErr:            myui.NewSignal(""),
+		folderDialogBusy:           myui.NewSignal(false),
+		autoRules:                  myui.NewSignalFunc(initAutoRules(engine), slices.Equal),
+		folderOrders:               myui.NewSignalFunc(cloneFolderOrders(prefs.FolderOrders), nil),
+		rulesFilterAcctID:          myui.NewSignal(""),
+		ruleRunningID:              myui.NewSignal(""),
+		ruleDialogOpen:             myui.NewSignal(false),
+		ruleDialogAcctID:           myui.NewSignal(""),
+		ruleDialogMatchType:        myui.NewSignal(mail.RuleMatchSender),
+		ruleDialogValue:            myui.NewSignal(""),
+		ruleDialogDisplay:          myui.NewSignal(""),
+		ruleDialogTargetID:         myui.NewSignal(""),
+		ruleDialogApplyNow:         myui.NewSignal(true),
+		ruleDialogErr:              myui.NewSignal(""),
+		ruleDialogBusy:             myui.NewSignal(false),
+		attachContextMenu:          newAttachmentContextMenuState(),
+		savedAttachPaths:           map[string]string{},
+		hoveredMessageID:           myui.NewSignal(""),
+		toolbarHoveredID:           myui.NewSignal(""),
+		toolbarConfirmID:           myui.NewSignal(""),
+		listToolbarHoveredID:       myui.NewSignal(""),
+		listToolbarConfirmID:       myui.NewSignal(""),
+		sidebarConfirmID:           myui.NewSignal(""),
+		composeSendState:           myui.NewSignal(ActionIdle),
+		composeDraftState:          myui.NewSignal(ActionIdle),
+		aiModelsState:              myui.NewSignal(ActionIdle),
+		aiTestState:                myui.NewSignal(ActionIdle),
+		aiSaveState:                myui.NewSignal(ActionIdle),
+		aiPromptSaveState:          myui.NewSignal(ActionIdle),
+		imapTestState:              myui.NewSignal(ActionIdle),
+		imapSaveState:              myui.NewSignal(ActionIdle),
+		imapAddState:               myui.NewSignal(ActionIdle),
+		updateCheckState:           myui.NewSignal(ActionIdle),
+		cleanupTrashState:          myui.NewSignal(ActionIdle),
+		cleanupPermState:           myui.NewSignal(ActionIdle),
+		sigSaveState:               myui.NewSignal(ActionIdle),
+		cacheClearState:            myui.NewSignal(ActionIdle),
+		logClearState:              myui.NewSignal(ActionIdle),
+		storageStats:               myui.NewSignal(initStorage),
+		cleanupAccountID:           myui.NewSignal(""),
+		cleanupMode:                myui.NewSignal(mail.CleanupModeLarge),
+		cleanupMinSizeMB:           myui.NewSignal(1),
+		cleanupOlderDays:           myui.NewSignal(0),
+		cleanupSkipStarred:         myui.NewSignal(true),
+		cleanupSelectedIDs:         myui.NewSignalFunc(map[string]bool{}, nil),
+		cleanupRunning:             myui.NewSignal(false),
+		cleanupProgressText:        myui.NewSignal(""),
+		cleanupConfirmPerm:         myui.NewSignal(false),
+		composeMenuOpen:            myui.NewSignal(false),
+		sortMenuOpen:               myui.NewSignal(false),
+		filterMenuOpen:             myui.NewSignal(false),
+		clearFolderMenuOpen:        myui.NewSignal(false),
+		clearFolderConfirmMode:     myui.NewSignal(""),
+		clearFolderBusy:            myui.NewSignal(false),
+		snoozeMenuOpen:             myui.NewSignal(false),
+		moreMenuOpen:               myui.NewSignal(false),
+		composeOpen:                myui.NewSignal(false),
+		composeFromMenuOpen:        myui.NewSignal(false),
+		composeTitle:               myui.NewSignal("新建邮件"),
+		composeFromID:              myui.NewSignal(defaultFrom),
+		composeTo:                  myui.NewSignal(""),
+		composeCc:                  myui.NewSignal(""),
+		composeSubject:             myui.NewSignal(""),
+		composeBody:                myui.NewSignal(""),
+		composeBodyHTML:            myui.NewSignal(""),
+		composeMentionContext:      myui.NewSignal(""),
+		composeEditorSeq:           myui.NewSignal[uint64](0),
+		composeQuotedHeader:        myui.NewSignal(""),
+		composeQuotedMeta:          myui.NewSignal(""),
+		composeQuotedBody:          myui.NewSignal(""),
+		composeQuotedHTML:          myui.NewSignal(""),
+		composeIncludeQuote:        myui.NewSignal(true),
+		composeInReplyTo:           myui.NewSignal(""),
+		composeReferences:          myui.NewSignal(""),
+		composeThreadID:            myui.NewSignal(""),
+		composeSending:             myui.NewSignal(false),
+		composeSigEnabled:          myui.NewSignal(false),
+		composeSigText:             myui.NewSignal(""),
+		composeAttachments:         myui.NewSignalFunc([]mail.OutgoingAttachment(nil), nil),
+		manageAccountsOpen:         myui.NewSignal(false),
+		manageSelectedID:           myui.NewSignal(""),
+		addProviderType:            myui.NewSignal(mail.ProviderGmail),
+		imapEmail:                  myui.NewSignal(""),
+		imapPassword:               myui.NewSignal(""),
+		imapUseAppPassword:         myui.NewSignal(false),
+		imapDisplayName:            myui.NewSignal(""),
+		imapLabel:                  myui.NewSignal("Gmail"),
+		imapColorHex:               myui.NewSignal("#EA4335"),
+		imapIconPreset:             myui.NewSignal(mail.ProviderIMAP),
+		imapIsDefault:              myui.NewSignal(false),
+		imapHost:                   myui.NewSignal("imap.gmail.com"),
+		imapPort:                   myui.NewSignal("993"),
+		imapTLS:                    myui.NewSignal(mail.EncryptionTLS),
+		smtpHost:                   myui.NewSignal("smtp.gmail.com"),
+		smtpPort:                   myui.NewSignal("465"),
+		smtpTLS:                    myui.NewSignal(mail.EncryptionTLS),
+		imapAdvancedOpen:           myui.NewSignal(false),
+		imapBusy:                   myui.NewSignal(false),
+		imapTesting:                myui.NewSignal(false),
+		imapPendingHint:            myui.NewSignal(""),
+		imapError:                  myui.NewSignal(""),
+		imapSuccess:                myui.NewSignal(""),
+		settingsOpen:               myui.NewSignal(false),
+		settingsTab:                myui.NewSignal("general"),
+		settingsAccountsMode:       myui.NewSignal(""),
+		notifyEnabled:              myui.NewSignal(prefs.NotifyEnabled),
+		notifySystem:               myui.NewSignal(prefs.NotifySystem),
+		notifyInAppPopup:           myui.NewSignal(prefs.NotifyInAppPopup),
+		notifyPreview:              myui.NewSignal(prefs.NotifyPreview),
+		notifySound:                myui.NewSignal(prefs.NotifySound),
+		notifySysSupported:         myui.NewSignal(true),
+		notifyTestState:            myui.NewSignal(ActionIdle),
+		notifyTestMsg:              myui.NewSignal(""),
+		notifyTestErr:              myui.NewSignal(""),
+		updatePolicy:               myui.NewSignal(normalizeUpdatePolicy(prefs.UpdatePolicy)),
+		updateAutoRestartState:     myui.NewSignal(autoRestartStateNone),
+		checkingUpdateSig:          myui.NewSignal(false),
+		updateNativeEnabledSig:     myui.NewSignal(false),
+		updateAvailableSig:         myui.NewSignal(""),
+		updateInstalledSig:         myui.NewSignal(false),
+		updateInstalledVerSig:      myui.NewSignal(""),
+		updateCanReinstallSig:      myui.NewSignal(false),
+		updateDownloadingSig:       myui.NewSignal(false),
+		updateDownloadedSig:        myui.NewSignal[int64](0),
+		updateTotalSig:             myui.NewSignal[int64](0),
+		updateMaxRatioSig:          myui.NewSignal[float64](0),
+		updateNotesSig:             myui.NewSignal(""),
+		updateExpandedVers:         myui.NewSignalFunc(map[string]bool{}, nil),
+		updateErrSig:               myui.NewSignal(""),
+		updateResultSig:            myui.NewSignal[*updater.CheckResult](nil),
+		autoRestartDelay:           updateAutoRestartDelay,
+		palette:                    command.NewState(),
+		toastSig:                   myui.NewSignal(toastEvent{}),
+		newMailPopup:               myui.NewSignal[*NewMailPopupItem](nil),
+		contactDialogOpen:          myui.NewSignal(false),
+		contactDialogName:          myui.NewSignal(""),
+		contactDialogEmail:         myui.NewSignal(""),
+		contactDialogSearch:        myui.NewSignal(""),
+		contactSearchQuery:         myui.NewSignal(""),
+		contactSearchHits:          myui.NewSignalFunc(map[string]bool{}, nil),
 	}
 
 	m.initProxyState(prefs)
@@ -2739,6 +2749,9 @@ func (m *MailModel) SelectMessage(id string) {
 		m.readerScroll.ScrollTo(0, 0)
 		m.htmlBodyHeight.Set(540)
 		m.aiSummaryErr.Set("")
+		m.readerToRecipientsExpanded.Set(false)
+		m.readerCcRecipientsExpanded.Set(false)
+		m.readerPlainQuoteExpanded.Set(false)
 	}
 	m.ClearMultiSelection()
 	m.selectionAnchorID = leadID
@@ -2778,6 +2791,11 @@ func (m *MailModel) SelectReaderMessage(id string) {
 	if g != nil && len(g.Messages) > 1 && m.expandedReaderID.Peek() == id {
 		m.activeReaderID.Set(readerCollapsedSentinel)
 		return
+	}
+	if m.expandedReaderID.Peek() != id {
+		m.readerToRecipientsExpanded.Set(false)
+		m.readerCcRecipientsExpanded.Set(false)
+		m.readerPlainQuoteExpanded.Set(false)
 	}
 
 	m.htmlBodyHeight.Set(540)
@@ -5663,6 +5681,7 @@ func (m *MailModel) SelectManageAccount(acctID string) {
 			m.imapDisplayName.Set(a.DisplayName)
 			m.imapLabel.Set(a.Label)
 			m.imapColorHex.Set(a.ColorHex)
+			m.imapIconPreset.Set(mail.NormalizeIconPreset(a.IconPreset))
 			m.imapIsDefault.Set(a.IsDefault)
 			mail.ApplyPreset(&a)
 			m.imapTLS.Set(a.IMAPTLS)
@@ -5683,6 +5702,7 @@ func (m *MailModel) StartAddAccount(pt mail.ProviderType) {
 	m.manageSelectedID.Set("")
 	m.imapEmail.Set("")
 	m.imapPassword.Set("")
+	m.imapUseAppPassword.Set(false)
 	m.imapDisplayName.Set("")
 	m.imapIsDefault.Set(false)
 	m.SelectAddProvider(pt)
@@ -5694,6 +5714,7 @@ func (m *MailModel) SelectAddProvider(pt mail.ProviderType) {
 	m.addProviderType.Set(pt)
 	m.imapEmail.Set("")
 	m.imapPassword.Set("")
+	m.imapUseAppPassword.Set(false)
 	m.imapDisplayName.Set("")
 	preset := mail.PresetByType(pt)
 	if pt == mail.ProviderIMAP {
@@ -5717,6 +5738,17 @@ func (m *MailModel) SelectAddProvider(pt mail.ProviderType) {
 		m.smtpPort.Set("465")
 	}
 	m.imapAdvancedOpen.Set(true)
+	if pt == mail.ProviderIMAP {
+		m.imapIconPreset.Set(mail.ProviderIMAP)
+	}
+}
+
+// SelectAccountIconPreset 为自定义 IMAP 账号选择预设品牌图标。
+func (m *MailModel) SelectAccountIconPreset(pt mail.ProviderType) {
+	if m.addProviderType.Peek() != mail.ProviderIMAP {
+		return
+	}
+	m.imapIconPreset.Set(mail.NormalizeIconPreset(pt))
 }
 
 // 添加、保存和测试共用同一份表单快照，避免测试与实际连接的加密方式不一致。
@@ -5728,6 +5760,12 @@ func (m *MailModel) accountFormConfig() (mail.AccountConfig, bool) {
 		DisplayName: strings.TrimSpace(m.imapDisplayName.Peek()),
 		Label:       strings.TrimSpace(m.imapLabel.Peek()),
 		ColorHex:    strings.TrimSpace(m.imapColorHex.Peek()),
+		IconPreset: func() mail.ProviderType {
+			if m.addProviderType.Peek() != mail.ProviderIMAP {
+				return ""
+			}
+			return m.imapIconPreset.Peek()
+		}(),
 		IsDefault:   m.imapIsDefault.Peek(),
 		IMAPHost:    strings.TrimSpace(m.imapHost.Peek()),
 		SMTPHost:    strings.TrimSpace(m.smtpHost.Peek()),
@@ -5765,6 +5803,11 @@ func (m *MailModel) SubmitIMAPAccount() {
 		return
 	}
 	pass := strings.TrimSpace(m.imapPassword.Peek())
+	if mail.OAuthRequired(cfg.Provider) {
+		m.imapError.Set("Outlook / Live 邮箱请使用 OAuth 浏览器登录")
+		m.flashActionState(m.imapAddState, ActionError, 1800*time.Millisecond)
+		return
+	}
 	if cfg.Email == "" || pass == "" {
 		m.imapError.Set("请填写完整的邮箱地址和授权码 / 密码")
 		m.flashActionState(m.imapAddState, ActionError, 1800*time.Millisecond)
@@ -5785,8 +5828,102 @@ func (m *MailModel) SubmitIMAPAccount() {
 		if !m.isCurrentIMAPOp(seq) {
 			return
 		}
+		m.finishAccountAdd(seq, cfg, acct, err)
+	}()
+}
+
+func (m *MailModel) finishAccountAdd(seq uint64, cfg mail.AccountConfig, acct mail.AccountConfig, err error) {
+	if err != nil {
+		log.Printf("[mail] 添加账号 %s (%s:%d) 失败: %s", cfg.Email, cfg.IMAPHost, cfg.IMAPPort, applog.Sanitize(err.Error()))
+		m.dispatch(func() {
+			if !m.isCurrentIMAPOp(seq) {
+				return
+			}
+			m.imapBusy.Set(false)
+			m.imapPendingHint.Set("")
+			m.imapError.Set(err.Error())
+			m.flashActionState(m.imapAddState, ActionError, 2400*time.Millisecond)
+		})
+		return
+	}
+	m.reloadFromEngine()
+	m.dispatch(func() {
+		if !m.isCurrentIMAPOp(seq) {
+			return
+		}
+		prevExp := m.expandedAcct.Peek()
+		exp := make(map[string]bool, len(prevExp)+1)
+		for k, v := range prevExp {
+			exp[k] = v
+		}
+		exp[acct.ID] = true
+		m.expandedAcct.Set(exp)
+		m.imapEmail.Set("")
+		m.imapPassword.Set("")
+		m.imapDisplayName.Set("")
+		m.imapBusy.Set(false)
+		m.imapPendingHint.Set("")
+		m.imapSuccess.Set("已添加 " + acct.Email + "，正在后台同步，可继续添加其他邮箱")
+		m.flashActionState(m.imapAddState, ActionSuccess, 1800*time.Millisecond)
+		m.Notify("已添加邮箱 " + acct.Email + "，正在后台同步")
+	})
+	m.beginSyncOp()
+	syncCtx, syncCancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer syncCancel()
+	_, syncErr := m.engine.SyncAccount(syncCtx, acct.ID, mail.SyncOptions{
+		FolderID:   "INBOX",
+		MaxResults: 28,
+		OnBatch: func(_ []mail.Message) {
+			m.reloadFromEngine()
+		},
+	})
+	m.reloadFromEngine()
+	m.endSyncOp(syncErr == nil)
+	go m.presyncAllAccounts()
+}
+
+// SubmitOAuthAccount 通过系统浏览器完成 OAuth 2.0 授权并添加 Gmail / Outlook 账号。
+func (m *MailModel) SubmitOAuthAccount() {
+	if m.imapBusy.Peek() || m.engine == nil {
+		return
+	}
+	cfg, ok := m.accountFormConfig()
+	if !ok {
+		return
+	}
+	if cfg.Email == "" {
+		m.imapError.Set("请先填写邮箱地址（用于登录提示）")
+		m.flashActionState(m.imapAddState, ActionError, 1800*time.Millisecond)
+		return
+	}
+	if !mail.PresetSupportsOAuth(cfg.Provider) {
+		m.imapError.Set("当前服务商不支持 OAuth 登录")
+		m.flashActionState(m.imapAddState, ActionError, 1800*time.Millisecond)
+		return
+	}
+	if client := m.engine.OAuthClientForProvider(cfg.Provider); strings.TrimSpace(client.ClientID) == "" {
+		m.imapError.Set("未配置 OAuth Client ID：正式版应在构建时内置 resources/oauth-outlook.json；也可设置环境变量或在数据目录放置 oauth-*.json")
+		m.flashActionState(m.imapAddState, ActionError, 3200*time.Millisecond)
+		return
+	}
+
+	const oauthTimeout = 3 * time.Minute
+	seq, ctx, cancel := m.beginIMAPOp(oauthTimeout)
+	m.imapBusy.Set(true)
+	m.imapAddState.Set(ActionPending)
+	m.imapError.Set("")
+	m.imapSuccess.Set("")
+	m.startIMAPCountdown(seq, ctx, "等待浏览器完成 OAuth 授权…", oauthTimeout)
+
+	go func() {
+		defer cancel()
+		sec, err := m.engine.RunOAuthLogin(ctx, cfg.Provider, cfg.Email, func(url string) error {
+			return mygo.Shell.OpenExternal(url)
+		})
+		if !m.isCurrentIMAPOp(seq) {
+			return
+		}
 		if err != nil {
-			log.Printf("[mail] 添加账号 %s (%s:%d) 失败: %s", cfg.Email, cfg.IMAPHost, cfg.IMAPPort, applog.Sanitize(err.Error()))
 			m.dispatch(func() {
 				if !m.isCurrentIMAPOp(seq) {
 					return
@@ -5794,45 +5931,101 @@ func (m *MailModel) SubmitIMAPAccount() {
 				m.imapBusy.Set(false)
 				m.imapPendingHint.Set("")
 				m.imapError.Set(err.Error())
-				m.flashActionState(m.imapAddState, ActionError, 2400*time.Millisecond)
+				m.flashActionState(m.imapAddState, ActionError, 3200*time.Millisecond)
 			})
 			return
 		}
-		// 验证通过后立刻刷新账号列表并保留当前弹窗，清空输入框方便继续添加其他邮箱
-		m.reloadFromEngine()
+		m.dispatch(func() {
+			if m.isCurrentIMAPOp(seq) {
+				m.imapPendingHint.Set("授权成功，正在验证邮箱连接…")
+			}
+		})
+		verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 22*time.Second)
+		defer verifyCancel()
+		acct, err := m.engine.AddOAuthAccount(verifyCtx, cfg, sec)
+		if !m.isCurrentIMAPOp(seq) {
+			return
+		}
+		m.finishAccountAdd(seq, cfg, acct, err)
+	}()
+}
+
+// RenewManagedOAuth 为当前编辑中的 OAuth 账号重新走浏览器授权并更新令牌。
+func (m *MailModel) RenewManagedOAuth() {
+	if m.imapBusy.Peek() || m.engine == nil {
+		return
+	}
+	acctID := strings.TrimSpace(m.manageSelectedID.Peek())
+	if acctID == "" {
+		return
+	}
+	cfg, ok := m.accountFormConfig()
+	if !ok {
+		return
+	}
+	if !mail.PresetSupportsOAuth(cfg.Provider) {
+		return
+	}
+	if client := m.engine.OAuthClientForProvider(cfg.Provider); strings.TrimSpace(client.ClientID) == "" {
+		m.imapError.Set("未配置 OAuth Client ID，无法重新登录")
+		m.flashActionState(m.imapSaveState, ActionError, 2800*time.Millisecond)
+		return
+	}
+
+	const oauthTimeout = 3 * time.Minute
+	seq, ctx, cancel := m.beginIMAPOp(oauthTimeout)
+	m.imapBusy.Set(true)
+	m.imapSaveState.Set(ActionPending)
+	m.imapError.Set("")
+	m.startIMAPCountdown(seq, ctx, "等待浏览器完成 OAuth 授权…", oauthTimeout)
+
+	go func() {
+		defer cancel()
+		sec, err := m.engine.RunOAuthLogin(ctx, cfg.Provider, cfg.Email, func(url string) error {
+			return mygo.Shell.OpenExternal(url)
+		})
+		if !m.isCurrentIMAPOp(seq) {
+			return
+		}
+		if err != nil {
+			m.dispatch(func() {
+				if !m.isCurrentIMAPOp(seq) {
+					return
+				}
+				m.imapBusy.Set(false)
+				m.imapPendingHint.Set("")
+				m.imapError.Set(err.Error())
+				m.flashActionState(m.imapSaveState, ActionError, 3200*time.Millisecond)
+			})
+			return
+		}
+		verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 22*time.Second)
+		defer verifyCancel()
+		err = m.engine.RenewAccountOAuth(verifyCtx, acctID, sec)
+		if !m.isCurrentIMAPOp(seq) {
+			return
+		}
+		if err != nil {
+			m.dispatch(func() {
+				if !m.isCurrentIMAPOp(seq) {
+					return
+				}
+				m.imapBusy.Set(false)
+				m.imapPendingHint.Set("")
+				m.imapError.Set(err.Error())
+				m.flashActionState(m.imapSaveState, ActionError, 2400*time.Millisecond)
+			})
+			return
+		}
 		m.dispatch(func() {
 			if !m.isCurrentIMAPOp(seq) {
 				return
 			}
-			prevExp := m.expandedAcct.Peek()
-			exp := make(map[string]bool, len(prevExp)+1)
-			for k, v := range prevExp {
-				exp[k] = v
-			}
-			exp[acct.ID] = true
-			m.expandedAcct.Set(exp)
-			m.imapEmail.Set("")
-			m.imapPassword.Set("")
-			m.imapDisplayName.Set("")
 			m.imapBusy.Set(false)
 			m.imapPendingHint.Set("")
-			m.imapSuccess.Set("已添加 " + acct.Email + "，正在后台同步，可继续添加其他邮箱")
-			m.flashActionState(m.imapAddState, ActionSuccess, 1800*time.Millisecond)
-			m.Notify("已添加邮箱 " + acct.Email + "，正在后台同步")
+			m.imapSuccess.Set("OAuth 令牌已更新")
+			m.flashActionState(m.imapSaveState, ActionSuccess, 1800*time.Millisecond)
 		})
-		m.beginSyncOp()
-		syncCtx, syncCancel := context.WithTimeout(context.Background(), 35*time.Second)
-		defer syncCancel()
-		_, syncErr := m.engine.SyncAccount(syncCtx, acct.ID, mail.SyncOptions{
-			FolderID:   "INBOX",
-			MaxResults: 28,
-			OnBatch: func(_ []mail.Message) {
-				m.reloadFromEngine()
-			},
-		})
-		m.reloadFromEngine()
-		m.endSyncOp(syncErr == nil)
-		go m.presyncAllAccounts()
 	}()
 }
 
@@ -8934,6 +9127,7 @@ func accountsEqual(a, b []mail.AccountConfig) bool {
 			x.DisplayName != y.DisplayName ||
 			x.Label != y.Label ||
 			x.ColorHex != y.ColorHex ||
+			x.IconPreset != y.IconPreset ||
 			x.IsDefault != y.IsDefault ||
 			x.IMAPHost != y.IMAPHost ||
 			x.IMAPPort != y.IMAPPort ||

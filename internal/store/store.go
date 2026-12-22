@@ -124,6 +124,8 @@ func (p Prefs) EffectiveProxyBypassDomestic() bool {
 type OAuthClientFile struct {
 	ClientID     string `json:"client_id,omitempty"`
 	ClientSecret string `json:"client_secret,omitempty"`
+	// OAuthTenant 为微软登录端点租户段：common（默认）、consumers（仅个人帐户应用）、organizations 或租户 ID。
+	OAuthTenant string `json:"oauth_tenant,omitempty"`
 	Installed    *struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
@@ -722,7 +724,8 @@ func (s *Store) loadFallbackMapLocked() map[string]string {
 // LoadGoogleOAuthClient 按优先级加载 Google OAuth Desktop Client 凭据：
 // 1. 环境变量 PLUME_GMAIL_CLIENT_ID / PLUME_GMAIL_CLIENT_SECRET
 // 2. 本地加密保存的设置项（含一次性钥匙串兼容迁移）
-// 3. 数据目录 ~/.plume/oauth-google.json（兼容 GCP 导出的 installed 格式）
+// 3. 数据目录 oauth-google.json（兼容 GCP 导出的 installed 格式）
+// 4. 应用包内 resources/oauth-google.json（正式发布内置 Client ID，用户无需手改）
 func (s *Store) LoadGoogleOAuthClient() (clientID, clientSecret string) {
 	if id := strings.TrimSpace(os.Getenv("PLUME_GMAIL_CLIENT_ID")); id != "" {
 		return id, strings.TrimSpace(os.Getenv("PLUME_GMAIL_CLIENT_SECRET"))
@@ -740,6 +743,9 @@ func (s *Store) LoadGoogleOAuthClient() (clientID, clientSecret string) {
 		if id, sec := extractOAuthClient(f); id != "" {
 			return id, sec
 		}
+	}
+	if id, sec := loadOAuthClientFromBundle(oauthGoogleBundleFile); id != "" {
+		return id, sec
 	}
 	return "", ""
 }
@@ -764,4 +770,67 @@ func extractOAuthClient(f OAuthClientFile) (string, string) {
 		return strings.TrimSpace(f.Installed.ClientID), strings.TrimSpace(f.Installed.ClientSecret)
 	}
 	return "", ""
+}
+
+// LoadOutlookOAuthClient 按优先级加载 Microsoft OAuth 桌面客户端凭据：
+// 1. 环境变量 PLUME_OUTLOOK_CLIENT_ID / PLUME_OUTLOOK_CLIENT_SECRET
+// 2. 本地加密保存的设置项
+// 3. 数据目录 oauth-outlook.json
+// 4. 应用包内 resources/oauth-outlook.json（正式发布内置 Client ID，用户无需手改）
+func (s *Store) LoadOutlookOAuthClient() (clientID, clientSecret string) {
+	if id := strings.TrimSpace(os.Getenv("PLUME_OUTLOOK_CLIENT_ID")); id != "" {
+		return id, strings.TrimSpace(os.Getenv("PLUME_OUTLOOK_CLIENT_SECRET"))
+	}
+	if raw, err := s.GetSecret("outlook-oauth-client"); err == nil && len(raw) > 0 {
+		var f OAuthClientFile
+		if json.Unmarshal(raw, &f) == nil {
+			if id, sec := extractOAuthClient(f); id != "" {
+				return id, sec
+			}
+		}
+	}
+	var f OAuthClientFile
+	if err := s.LoadJSON("oauth-outlook.json", &f); err == nil {
+		if id, sec := extractOAuthClient(f); id != "" {
+			return id, sec
+		}
+	}
+	if id, sec := loadOAuthClientFromBundle(oauthOutlookBundleFile); id != "" {
+		return id, sec
+	}
+	return "", ""
+}
+
+// OutlookOAuthTenant 返回微软 OAuth authority 租户段（环境变量或 oauth-outlook.json 的 oauth_tenant）。
+func (s *Store) OutlookOAuthTenant() string {
+	if t := strings.TrimSpace(os.Getenv("PLUME_OUTLOOK_OAUTH_TENANT")); t != "" {
+		return t
+	}
+	var f OAuthClientFile
+	if err := s.LoadJSON("oauth-outlook.json", &f); err == nil && strings.TrimSpace(f.OAuthTenant) != "" {
+		return strings.TrimSpace(f.OAuthTenant)
+	}
+	if raw, err := s.GetSecret("outlook-oauth-client"); err == nil && len(raw) > 0 {
+		if json.Unmarshal(raw, &f) == nil && strings.TrimSpace(f.OAuthTenant) != "" {
+			return strings.TrimSpace(f.OAuthTenant)
+		}
+	}
+	if bf, ok := loadOAuthClientFileFromBundle(oauthOutlookBundleFile); ok {
+		if t := strings.TrimSpace(bf.OAuthTenant); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// SaveOutlookOAuthClient 安全保存用户的 Microsoft OAuth Client 配置。
+func (s *Store) SaveOutlookOAuthClient(clientID, clientSecret string) error {
+	payload, err := json.Marshal(OAuthClientFile{
+		ClientID:     strings.TrimSpace(clientID),
+		ClientSecret: strings.TrimSpace(clientSecret),
+	})
+	if err != nil {
+		return err
+	}
+	return s.SetSecret("outlook-oauth-client", payload)
 }

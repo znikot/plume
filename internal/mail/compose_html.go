@@ -477,7 +477,7 @@ func BuildComposedEmailHTMLRich(replyHTML, replyPlain, signatureText, quoteHeade
 
 	if hasQuote {
 		if isForward {
-			b.WriteString("<div style=\"margin-top:16px;padding-top:12px;border-top:1px solid #E5E7EB;\">")
+			b.WriteString(`<div class="plume-quote-block" style="margin-top:16px;padding-top:12px;border-top:1px solid #E5E7EB;">`)
 			if hdr := strings.TrimSpace(quoteHeader); hdr != "" {
 				b.WriteString("<div style=\"font-size:12.5px;font-weight:600;color:#4F46E5;margin-bottom:6px;\">")
 				b.WriteString(stdhtml.EscapeString(hdr))
@@ -495,7 +495,7 @@ func BuildComposedEmailHTMLRich(replyHTML, replyPlain, signatureText, quoteHeade
 			}
 			b.WriteString("</div>")
 		} else {
-			b.WriteString("<div style=\"margin-top:16px;\">")
+			b.WriteString(`<div class="plume-quote-block" style="margin-top:16px;">`)
 			if hdr := strings.TrimSpace(quoteHeader); hdr != "" {
 				b.WriteString("<div style=\"font-size:12.5px;color:#4F46E5;margin-bottom:8px;\">")
 				b.WriteString(stdhtml.EscapeString(hdr))

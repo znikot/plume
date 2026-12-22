@@ -32,10 +32,10 @@ const (
 	// - 窗口隐藏 10s 后自动销毁 WebView 并收缩 SQLite/Go 内存，彻底消除后台 200MB+ WebContent 驻留；
 	// - 阅读器切换至纯文本/空目录持续 20s 后自动释放 WebView；
 	// - 同一 WebView 累计切换 24 封 HTML 邮件或流式加载超 16 MiB 内嵌图后，在下次切邮件时无缝换新回收旧进程 Image IO 解码缓存。
-	windowHibernateDelay           = 10 * time.Second
-	plainIdleReleaseDelay          = 20 * time.Second
-	htmlViewRecycleMaxLoads        = 24
-	htmlViewRecycleMaxInlineBytes  = 16 << 20
+	windowHibernateDelay          = 10 * time.Second
+	plainIdleReleaseDelay         = 20 * time.Second
+	htmlViewRecycleMaxLoads       = 24
+	htmlViewRecycleMaxInlineBytes = 16 << 20
 )
 
 // newInlineImageHandler 为原生 WebView 提供同源自定义协议流式图片服务（/inline-img/<sha256>），
@@ -407,6 +407,10 @@ func (mw *managedAutoHeightWebView) LoadHTML(rawHTML string, dark bool) {
 			return
 		}
 		wrapped := mail.WrapEmailHTMLWithOptions(rawHTML, dark, seq, blockRemote)
+		if mw.logTag == "compose-quote" {
+			// 写信窗口的引用原文区域用于查看原文，保持展开。
+			wrapped = mail.WrapComposeQuoteHTML(rawHTML, dark, seq, blockRemote)
+		}
 		if dark && smartisan {
 			wrapped = strings.ReplaceAll(wrapped, "#1A1B1E", "#25262A")
 		}
@@ -524,14 +528,14 @@ func Run(opts RunOptions) error {
 	// quitting 为 true 时才允许窗口真正关闭并退出进程；常规点击关闭按钮/Cmd+W 仅隐藏窗口到后台常驻。
 	var quitting atomic.Bool
 	var (
-		trayMu        sync.Mutex
-		trayCtrl      *trayController
-		webMgrMu      sync.Mutex
-		htmlWebMgr    *managedAutoHeightWebView
-		quoteWebMgr   *managedAutoHeightWebView
-		editorWebMgr  *managedComposeEditorWebView
-		hibernateMu   sync.Mutex
-		hibernateTmr  *time.Timer
+		trayMu       sync.Mutex
+		trayCtrl     *trayController
+		webMgrMu     sync.Mutex
+		htmlWebMgr   *managedAutoHeightWebView
+		quoteWebMgr  *managedAutoHeightWebView
+		editorWebMgr *managedComposeEditorWebView
+		hibernateMu  sync.Mutex
+		hibernateTmr *time.Timer
 	)
 
 	cancelWindowHibernate := func() {

@@ -23,6 +23,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message"
+	"github.com/emersion/go-sasl"
 )
 
 const (
@@ -42,9 +43,11 @@ type deadlineCloser interface {
 // IMAPProvider 实现纯 Go 零 CGO 的通用 IMAP4 + SMTP 邮箱接入（带多 IP Happy Eyeballs 代理拨号
 // 与账号级 IMAP 长连接复用池，切文件夹与操作邮件毫秒级响应且绝不并发轰炸服务器）。
 type IMAPProvider struct {
-	cfgMu   sync.RWMutex
-	account AccountConfig
-	secrets AccountSecrets
+	cfgMu      sync.RWMutex
+	secretsMu  sync.Mutex
+	account    AccountConfig
+	secrets    AccountSecrets
+	saveSecrets func(AccountSecrets) error
 
 	// 关闭控制与在途连接打断句柄（独立轻量锁，确保 Close() 永不等待 poolMu / quickMu 阻塞主线程）
 	closeMu      sync.Mutex
@@ -198,6 +201,31 @@ func NewIMAPProvider(account AccountConfig, secrets AccountSecrets) *IMAPProvide
 		account: account,
 		secrets: secrets,
 		poolSem: make(chan struct{}, 1),
+	}
+}
+
+// BindSecretStore 绑定 OAuth 令牌刷新后的持久化回调（由 Engine 注入）。
+func (p *IMAPProvider) BindSecretStore(save func(AccountSecrets) error) {
+	p.secretsMu.Lock()
+	p.saveSecrets = save
+	p.secretsMu.Unlock()
+}
+
+func (p *IMAPProvider) snapshotSecrets() AccountSecrets {
+	p.secretsMu.Lock()
+	defer p.secretsMu.Unlock()
+	return p.secrets
+}
+
+func (p *IMAPProvider) updateSecrets(sec AccountSecrets) {
+	p.secretsMu.Lock()
+	p.secrets = sec
+	save := p.saveSecrets
+	p.secretsMu.Unlock()
+	if save != nil {
+		if err := save(sec); err != nil {
+			log.Printf("[mail] 保存 OAuth 令牌失败: %v", err)
+		}
 	}
 }
 
@@ -356,11 +384,35 @@ func (p *IMAPProvider) resetConnLocked() {
 
 func (p *IMAPProvider) cleanPassword() string {
 	acct := p.accountConfig()
-	pw := strings.TrimSpace(p.secrets.Password)
+	pw := strings.TrimSpace(p.snapshotSecrets().Password)
 	if acct.Provider == ProviderGmail || acct.Provider == ProviderQQ {
 		pw = strings.ReplaceAll(pw, " ", "")
 	}
 	return pw
+}
+
+func (p *IMAPProvider) authenticateIMAP(ctx context.Context, c *imapclient.Client, acct AccountConfig, user string) error {
+	sec := p.snapshotSecrets()
+	if UsesOAuthAuth(acct, sec) {
+		work := sec
+		origTok, origExp := work.AccessToken, work.TokenExpiry
+		token, err := ensureFreshAccessToken(ctx, acct.Provider, &work)
+		if err != nil {
+			return fmt.Errorf("OAuth 令牌无效（请重新登录）: %w", err)
+		}
+		if work.AccessToken != origTok || work.TokenExpiry != origExp {
+			p.updateSecrets(work)
+		}
+		var saslClient sasl.Client = newXOAUTH2Client(user, token)
+		if err := c.Authenticate(saslClient); err != nil {
+			return fmt.Errorf("IMAP OAuth 登录失败: %w", err)
+		}
+		return nil
+	}
+	if err := c.Login(user, p.cleanPassword()).Wait(); err != nil {
+		return fmt.Errorf("IMAP 登录失败（请核对邮箱地址与应用专用密码/授权码）: %w", err)
+	}
+	return nil
 }
 
 func (p *IMAPProvider) dialFresh(ctx context.Context) (*imapclient.Client, deadlineCloser, error) {
@@ -436,9 +488,9 @@ func (p *IMAPProvider) dialFreshWithOptions(ctx context.Context, baseOpts *imapc
 	if user == "" {
 		user = strings.TrimSpace(acct.Email)
 	}
-	if err := c.Login(user, p.cleanPassword()).Wait(); err != nil {
+	if err := p.authenticateIMAP(ctx, c, acct, user); err != nil {
 		closeIMAPClientSafe(c, deadlineFn)
-		return nil, nil, fmt.Errorf("IMAP 登录失败（请核对邮箱地址与应用专用密码/授权码）: %w", err)
+		return nil, nil, err
 	}
 
 	if acct.RequireIMAPID || strings.Contains(strings.ToLower(acct.IMAPHost), "163.com") || strings.Contains(strings.ToLower(acct.IMAPHost), "126.com") {
@@ -3061,13 +3113,31 @@ func (p *IMAPProvider) withSMTP(ctx context.Context, acct AccountConfig, fn func
 	if user == "" {
 		user = acct.Email
 	}
-	password := p.cleanPassword()
-	auth := smtp.PlainAuth("", user, password, acct.SMTPHost)
-	if plain {
-		auth = unencryptedSMTPAuth{acct.SMTPHost, user, password}
+	sec := p.snapshotSecrets()
+	var auth smtp.Auth
+	if UsesOAuthAuth(acct, sec) {
+		work := sec
+		origTok, origExp := work.AccessToken, work.TokenExpiry
+		token, err := ensureFreshAccessToken(ctx, acct.Provider, &work)
+		if err != nil {
+			return fmt.Errorf("OAuth 令牌无效（请重新登录）: %w", err)
+		}
+		if work.AccessToken != origTok || work.TokenExpiry != origExp {
+			p.updateSecrets(work)
+		}
+		auth = smtpXOAUTH2{host: acct.SMTPHost, user: user, token: token}
+	} else {
+		password := p.cleanPassword()
+		auth = smtp.PlainAuth("", user, password, acct.SMTPHost)
+		if plain {
+			auth = unencryptedSMTPAuth{acct.SMTPHost, user, password}
+		}
 	}
 	applyConnDeadline(ctx, conn, 30*time.Second)
 	if err = client.Auth(auth); err != nil {
+		if UsesOAuthAuth(acct, sec) {
+			return fmt.Errorf("SMTP OAuth 认证失败: %w", err)
+		}
 		return fmt.Errorf("SMTP 认证失败（请检查应用专用密码/授权码）: %w", err)
 	}
 	if err = fn(client, conn); err != nil {

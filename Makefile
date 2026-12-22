@@ -15,7 +15,13 @@ BASE_LDFLAGS := \
 BIN_DIR := bin
 DIST_DIR := dist
 
-.PHONY: build run test test-e2e vet check screenshots build-local build-macos build-win app win release-local icons clean
+.PHONY: build run test test-e2e vet check screenshots build-local build-macos build-win app win release-local icons clean oauth-resources
+
+# 将真实 Client ID 写入 resources/oauth-*.json（已 gitignore），mygo build 会打进 .app 供最终用户零配置 OAuth。
+oauth-resources:
+	@test -f resources/oauth-outlook.json || cp resources/oauth-outlook.json.example resources/oauth-outlook.json
+	@test -f resources/oauth-google.json || cp resources/oauth-google.json.example resources/oauth-google.json
+	@echo "请编辑 resources/oauth-outlook.json / oauth-google.json 填入 Client ID 后再 make build-local 或 build-macos"
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -25,11 +31,11 @@ run:
 	CGO_ENABLED=0 go run -ldflags "$(BASE_LDFLAGS)" ./cmd/plume
 
 test:
-	CGO_ENABLED=0 go test -v ./internal/... ./cmd/...
+	CGO_ENABLED=0 go test -timeout=15m -count=1 ./internal/... ./cmd/...
 
 # 在真实系统 WebView 中运行端到端测试。
 test-e2e:
-	PLUME_WEBVIEW_E2E=1 CGO_ENABLED=0 go test -tags e2e -count=1 -v -run TestRealWKWebView ./internal/ui
+	PLUME_WEBVIEW_E2E=1 CGO_ENABLED=0 go test -tags e2e -timeout=5m -count=1 -v -run TestRealWKWebView ./internal/ui
 
 vet:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./internal/... ./cmd/...

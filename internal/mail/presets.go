@@ -26,15 +26,15 @@ type ProviderPreset struct {
 	IsOAuth       bool
 }
 
-// AllPresets 返回 Plume 支持的全部 5 种邮箱接入方式（统一授权码/IMAP 零门槛体系）。
+// AllPresets 返回 Plume 支持的全部邮箱接入方式（OAuth 2.0 或授权码/IMAP）。
 var AllPresets = []ProviderPreset{
 	{
 		Type:       ProviderGmail,
 		Title:      "Gmail",
 		Subtitle:   "imap.gmail.com",
-		AuthHint:   "开启 Google 两步验证后，生成 16 位应用专用密码填入即可。",
-		HelpURL:    "https://myaccount.google.com/apppasswords",
-		HelpLabel:  "获取应用专用密码",
+		AuthHint:   "推荐通过浏览器 OAuth 登录；也可在开启两步验证后使用应用专用密码。",
+		HelpURL:    "https://support.google.com/mail/answer/7126229",
+		HelpLabel:  "Gmail IMAP 说明",
 		ColorHex:   "#EA4335",
 		ShortLabel: "Gmail",
 		IMAPHost:   "imap.gmail.com",
@@ -43,6 +43,24 @@ var AllPresets = []ProviderPreset{
 		SMTPHost:   "smtp.gmail.com",
 		SMTPPort:   465,
 		SMTPTLS:    "tls",
+		IsOAuth:    true,
+	},
+	{
+		Type:       ProviderOutlook,
+		Title:      "Outlook / Live",
+		Subtitle:   "outlook.office365.com",
+		AuthHint:   "微软已停用基本身份验证，请通过浏览器 OAuth 2.0 登录 Hotmail、Outlook、Live 邮箱。",
+		HelpURL:    "https://support.microsoft.com/account-billing/outlook-com",
+		HelpLabel:  "Outlook 帮助",
+		ColorHex:   "#0078D4",
+		ShortLabel: "Outlook",
+		IMAPHost:   "outlook.office365.com",
+		IMAPPort:   993,
+		IMAPTLS:    "tls",
+		SMTPHost:   "smtp.office365.com",
+		SMTPPort:   587,
+		SMTPTLS:    "starttls",
+		IsOAuth:    true,
 	},
 	{
 		Type:       ProviderQQ,
@@ -105,6 +123,33 @@ var AllPresets = []ProviderPreset{
 		SMTPPort:   465,
 		SMTPTLS:    "tls",
 	},
+}
+
+// OAuthRequired 返回该服务商是否必须使用 OAuth 2.0（无法再使用账号密码直连）。
+func OAuthRequired(pt ProviderType) bool {
+	return pt == ProviderOutlook
+}
+
+// PresetSupportsOAuth 返回预设是否提供 OAuth 2.0 登录选项。
+func PresetSupportsOAuth(pt ProviderType) bool {
+	return PresetByType(pt).IsOAuth
+}
+
+// UsesOAuthAuth 根据账号元数据与凭据判断当前是否走 OAuth 2.0。
+func UsesOAuthAuth(cfg AccountConfig, sec AccountSecrets) bool {
+	switch cfg.AuthMethod {
+	case AuthOAuth2:
+		return true
+	case AuthPassword:
+		return false
+	}
+	if OAuthRequired(cfg.Provider) {
+		return true
+	}
+	if strings.TrimSpace(sec.RefreshToken) != "" {
+		return PresetSupportsOAuth(cfg.Provider)
+	}
+	return false
 }
 
 // PresetByType 返回指定类型的预设，未找到返回自定义 IMAP 预设。

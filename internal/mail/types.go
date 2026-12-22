@@ -10,12 +10,21 @@ import (
 type ProviderType string
 
 const (
-	ProviderGmail  ProviderType = "gmail"
-	ProviderQQ     ProviderType = "qq"
-	Provider163    ProviderType = "163"
-	ProviderICloud ProviderType = "icloud"
-	ProviderIMAP   ProviderType = "imap"
-	ProviderDemo   ProviderType = "demo"
+	ProviderGmail   ProviderType = "gmail"
+	ProviderOutlook ProviderType = "outlook"
+	ProviderQQ      ProviderType = "qq"
+	Provider163     ProviderType = "163"
+	ProviderICloud  ProviderType = "icloud"
+	ProviderIMAP    ProviderType = "imap"
+	ProviderDemo    ProviderType = "demo"
+)
+
+// AuthMethod 描述邮箱凭据类型（应用专用密码/授权码，或 OAuth 2.0 令牌）。
+type AuthMethod string
+
+const (
+	AuthPassword AuthMethod = "password"
+	AuthOAuth2   AuthMethod = "oauth2"
 )
 
 // FolderRole 表示系统标准文件夹角色。
@@ -40,6 +49,7 @@ type AccountConfig struct {
 	DisplayName   string       `json:"displayName"`
 	Label         string       `json:"label"`     // 简短分组标签，如 "Gmail" / "QQ" / "163" / "iCloud" / "工作"
 	ColorHex      string       `json:"colorHex"`  // 账号标识色，如 "#2563EB"
+	IconPreset    ProviderType `json:"iconPreset,omitempty"` // 自定义 IMAP 账号的预设品牌图标（gmail/outlook/qq 等）
 	IsDefault     bool         `json:"isDefault"` // 是否默认发件账号
 	IMAPHost      string       `json:"imapHost,omitempty"`
 	IMAPPort      int          `json:"imapPort,omitempty"`
@@ -49,6 +59,7 @@ type AccountConfig struct {
 	SMTPTLS       string       `json:"smtpTls,omitempty"`          // "tls" | "starttls" | "none"
 	SMTPModeSet   bool         `json:"smtpModeExplicit,omitempty"` // 区分旧版按 587 端口推断的模式
 	Username      string       `json:"username,omitempty"`
+	AuthMethod    AuthMethod   `json:"authMethod,omitempty"` // 为空时按凭据与服务商推断
 	RequireIMAPID bool         `json:"requireImapId,omitempty"` // 163 等邮箱需发送 RFC 2971 ID
 	CreatedAt     time.Time    `json:"createdAt"`
 	LastSyncAt    time.Time    `json:"lastSyncAt,omitempty"`
@@ -60,12 +71,13 @@ type AccountSecrets struct {
 	// 授权码或 IMAP/SMTP 密码
 	Password string `json:"password,omitempty"`
 
-	// OAuth 2.0 令牌（Gmail）
+	// OAuth 2.0 令牌（Gmail / Outlook 等）
 	AccessToken  string    `json:"accessToken,omitempty"`
 	RefreshToken string    `json:"refreshToken,omitempty"`
 	TokenExpiry  time.Time `json:"tokenExpiry,omitempty"`
 	ClientID     string    `json:"clientId,omitempty"`
 	ClientSecret string    `json:"clientSecret,omitempty"`
+	OAuthTenant  string    `json:"oauthTenant,omitempty"` // 微软 authority 租户段：common / consumers 等
 }
 
 // Folder 表示单个邮箱账号下的文件夹或 Gmail 标签。

@@ -14,6 +14,7 @@ import (
 type sidebarAccountItem struct {
 	id       string
 	provider mail.ProviderType
+	iconPreset mail.ProviderType
 	title    string
 }
 
@@ -425,6 +426,7 @@ func renderSidebar(m *MailModel) {
 						out = append(out, sidebarAccountItem{
 							id:       a.ID,
 							provider: a.Provider,
+							iconPreset: a.IconPreset,
 							title:    accountSidebarTitle(a),
 						})
 					}
@@ -792,7 +794,6 @@ func renderSidebarAccountTree(m *MailModel, acct sidebarAccountItem) {
 		dragLineCol = smAccent
 	}
 	acctID := acct.id
-	provider := acct.provider
 	title := acct.title
 
 	isExpanded := myui.NewMemo(func() bool {
@@ -872,7 +873,7 @@ func renderSidebarAccountTree(m *MailModel, acct sidebarAccountItem) {
 						}),
 						myui.Animate(trTactile),
 					)
-					renderProviderBadge(provider, 16)
+					renderAccountBadgePreset(acct.provider, acct.iconPreset, 16)
 				})
 				myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()), s.SingleLine(true))
 			})
