@@ -37,6 +37,26 @@ var ErrVaultCorrupted = errors.New("本地凭据保险箱无法解密或已损�
 type AccountSignature struct {
 	Enabled bool   `json:"enabled"`
 	Text    string `json:"text,omitempty"`
+	// HTML 是净化后的 HTML 签名；本地图片使用 plume-img://<sha256> 引用设置目录中的图片。
+	HTML string `json:"html,omitempty"`
+	// Format 为 "html" 时使用 HTML；为空表示旧版纯文本签名。
+	Format string `json:"format,omitempty"`
+}
+
+// SignatureFormatHTML 表示签名以 HTML 格式保存。
+const SignatureFormatHTML = "html"
+
+// IsHTML 判断签名是否以 HTML 格式保存。
+func (s AccountSignature) IsHTML() bool {
+	return strings.EqualFold(strings.TrimSpace(s.Format), SignatureFormatHTML)
+}
+
+// HasContent 判断签名是否包含可显示的内容，包括只有图片的签名。
+func (s AccountSignature) HasContent() bool {
+	if s.IsHTML() && strings.TrimSpace(s.HTML) != "" {
+		return true
+	}
+	return strings.TrimSpace(s.Text) != ""
 }
 
 const (
@@ -86,27 +106,27 @@ type Prefs struct {
 	AIBaseURL           string                      `json:"aiBaseUrl,omitempty"`
 	AIModel             string                      `json:"aiModel,omitempty"`
 	AIProviderConfigs   map[string]AIProviderConfig `json:"aiProviderConfigs,omitempty"`
-	SyncLimit           int             `json:"syncLimit,omitempty"`      // 单次默认同步封数（0/默认视为 50）
-	AILanguage          string          `json:"aiLanguage,omitempty"`     // "auto" | "zh" | "en"
-	AIStyle             string          `json:"aiStyle,omitempty"`        // "concise" | "detailed" | "action"
-	AIAutoSummary       bool            `json:"aiAutoSummary,omitempty"`  // 打开邮件时自动生成 AI 摘要
-	AICustomPrompt      string          `json:"aiCustomPrompt,omitempty"` // 用户自定义 AI 附加提示词
-	WindowWidth         int             `json:"windowWidth,omitempty"`
-	WindowHeight        int             `json:"windowHeight,omitempty"`
-	WindowX             int             `json:"windowX,omitempty"`
-	WindowY             int             `json:"windowY,omitempty"`
-	WindowHasPos        bool            `json:"windowHasPos,omitempty"`
-	WindowMaximized     bool            `json:"windowMaximized,omitempty"`
-	UpdatePolicy        string          `json:"updatePolicy,omitempty"` // "auto_restart" | "auto_download" | "check_only" | "manual"
-	NotifyEnabled       bool            `json:"notifyEnabled"`
-	NotifySystem        bool            `json:"notifySystem"`
-	NotifyInAppPopup    bool            `json:"notifyInAppPopup"`
-	NotifyPreview       bool            `json:"notifyPreview"`
-	NotifySound         bool            `json:"notifySound"`
-	ProxyMode           string          `json:"proxyMode,omitempty"`           // "system" | "custom" | "direct"
-	ProxyAddress        string          `json:"proxyAddress,omitempty"`        // 规范化后的代理地址（不含密码）
-	ProxyUsername       string          `json:"proxyUsername,omitempty"`       // 可选代理用户名
-	ProxyBypassDomestic *bool           `json:"proxyBypassDomestic,omitempty"` // nil 时默认 true，保持旧配置兼容
+	SyncLimit           int                         `json:"syncLimit,omitempty"`      // 单次默认同步封数（0/默认视为 50）
+	AILanguage          string                      `json:"aiLanguage,omitempty"`     // "auto" | "zh" | "en"
+	AIStyle             string                      `json:"aiStyle,omitempty"`        // "concise" | "detailed" | "action"
+	AIAutoSummary       bool                        `json:"aiAutoSummary,omitempty"`  // 打开邮件时自动生成 AI 摘要
+	AICustomPrompt      string                      `json:"aiCustomPrompt,omitempty"` // 用户自定义 AI 附加提示词
+	WindowWidth         int                         `json:"windowWidth,omitempty"`
+	WindowHeight        int                         `json:"windowHeight,omitempty"`
+	WindowX             int                         `json:"windowX,omitempty"`
+	WindowY             int                         `json:"windowY,omitempty"`
+	WindowHasPos        bool                        `json:"windowHasPos,omitempty"`
+	WindowMaximized     bool                        `json:"windowMaximized,omitempty"`
+	UpdatePolicy        string                      `json:"updatePolicy,omitempty"` // "auto_restart" | "auto_download" | "check_only" | "manual"
+	NotifyEnabled       bool                        `json:"notifyEnabled"`
+	NotifySystem        bool                        `json:"notifySystem"`
+	NotifyInAppPopup    bool                        `json:"notifyInAppPopup"`
+	NotifyPreview       bool                        `json:"notifyPreview"`
+	NotifySound         bool                        `json:"notifySound"`
+	ProxyMode           string                      `json:"proxyMode,omitempty"`           // "system" | "custom" | "direct"
+	ProxyAddress        string                      `json:"proxyAddress,omitempty"`        // 规范化后的代理地址（不含密码）
+	ProxyUsername       string                      `json:"proxyUsername,omitempty"`       // 可选代理用户名
+	ProxyBypassDomestic *bool                       `json:"proxyBypassDomestic,omitempty"` // nil 时默认 true，保持旧配置兼容
 }
 
 // BoolPtr 返回布尔值指针，便于可选布尔配置项的向后兼容持久化。
@@ -126,7 +146,7 @@ type OAuthClientFile struct {
 	ClientSecret string `json:"client_secret,omitempty"`
 	// OAuthTenant 为微软登录端点租户段：common（默认）、consumers（仅个人帐户应用）、organizations 或租户 ID。
 	OAuthTenant string `json:"oauth_tenant,omitempty"`
-	Installed    *struct {
+	Installed   *struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 	} `json:"installed,omitempty"`
@@ -137,6 +157,7 @@ type OAuthClientFile struct {
 //   - macOS: 配置 ~/Library/Application Support/Plume，缓存 ~/Library/Caches/Plume，日志 ~/Library/Logs/Plume
 //   - Windows: 配置 %AppData%\Plume，缓存 %LocalAppData%\Plume，日志 %LocalAppData%\Plume\logs
 //   - Linux: 配置 ~/.config/Plume，缓存 ~/.cache/Plume，日志 ~/.cache/Plume/logs
+//
 // 若显式指定 rootDir 或环境变量 PLUME_DATA_DIR，则统一收口至该目录下（含 cache/ 与 logs/）。
 type Store struct {
 	mu              sync.Mutex

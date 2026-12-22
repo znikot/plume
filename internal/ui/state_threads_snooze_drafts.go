@@ -737,19 +737,42 @@ func (m *MailModel) OpenDraftCompose(draft mail.Message) {
 	m.composeTo.Set(strings.Join(draft.To, ", "))
 	m.composeCc.Set(strings.Join(draft.Cc, ", "))
 	m.composeSubject.Set(subject)
-	// 草稿正文中已包含上次保存时的内容与签名，默认不再重复叠加第二道签名（用户可随时手动开启）
+	// 草稿正文中已包含上次保存时的内容与签名。带签名标记的草稿恢复签名开启状态；
+	// 旧草稿没有标记，签名开关默认关闭，避免重复叠加签名。
 	sigText, _ := m.resolveDefaultAccountSignature(fromID)
-	m.composeSigEnabled.Set(false)
+	m.composeSigEnabled.Set(mail.ComposeHTMLHasBlock(rawHTML, mail.ComposeSignatureAttr))
 	m.composeSigText.Set(sigText)
 	m.composeBody.Set(rawText)
-	m.composeBodyHTML.Set(rawHTML)
+	m.composeBodyHTML.Set(ensureDraftBodyReservedLines(mail.SignatureImagesToEditorSrc(mail.RestoreDraftQuoteStyles(rawHTML))))
+	m.composePlainSigBlock = ""
+	m.composePlainQuoteBlock = ""
+	m.composeSavedQuoteBlock = ""
+	m.composeBlocksReady = true
 	m.composeMentionContext.Set("")
 	m.composeEditorSeq.Set(m.composeEditorSeq.Peek() + 1)
 	m.composeQuotedHeader.Set("")
 	m.composeQuotedMeta.Set("")
 	m.composeQuotedBody.Set("")
 	m.composeQuotedHTML.Set("")
-	m.composeIncludeQuote.Set(false)
+	m.composeIncludeQuote.Set(mail.ComposeHTMLHasBlock(rawHTML, mail.ComposeQuoteAttr))
+	m.composeDraftQuote.Set(m.composeIncludeQuote.Peek())
+	if m.composeIncludeQuote.Peek() {
+		if start, end, ok := findBlockRange(m.composeBodyHTML.Peek(), reQuoteBlockOpen); ok {
+			m.composeSavedQuoteBlock = m.composeBodyHTML.Peek()[start:end]
+			m.composePlainQuoteBlock = strings.TrimSpace(mail.HTMLToPlainText(m.composeSavedQuoteBlock))
+		}
+	}
+	if m.composeSigEnabled.Peek() {
+		if sigBlock := htmlBlock(m.composeBodyHTML.Peek(), reSignatureBlockOpen); sigBlock != "" {
+			sigPlain := strings.TrimSpace(mail.HTMLToPlainText(strings.ReplaceAll(sigBlock, "<hr", "\n"+plainSignatureDivider+"\n<hr")))
+			sigPlain = strings.ReplaceAll(sigPlain, "---", plainSignatureDivider)
+			if !strings.HasPrefix(sigPlain, plainSignatureDivider) {
+				sigPlain = plainSignatureDivider + "\n" + sigPlain
+			}
+			m.composePlainSigBlock = strings.TrimSpace(sigPlain)
+		}
+	}
+	m.rememberFallbackSnapshot()
 	m.composeInReplyTo.Set(inReplyToHeader)
 	m.composeReferences.Set(refsHeader)
 	m.composeThreadID.Set(draft.ThreadID)

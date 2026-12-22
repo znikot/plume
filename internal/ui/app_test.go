@@ -1594,7 +1594,7 @@ func TestSelectAllShortcutInFolderAndModalGuard(t *testing.T) {
 
 // TestReplyComposePreservesHTMLTableQuoteAndLoadsPreview 验证回复含表格的 HTML 邮件时：
 // 1. composeQuotedHTML 完整保留原始表格 HTML（不拍平、不截断）；
-// 2. 打开撰写弹窗且开启附带原文时，自动触发 onLoadComposeQuoteHTML 渲染原 HTML；
+// 2. 打开撰写弹窗且开启附带原文时，原始表格 HTML 放入同一个正文编辑器的引用块中；
 // 3. 发送后生成的邮件同时保留完整表格 HTML，且零信号违规。
 func TestReplyComposePreservesHTMLTableQuoteAndLoadsPreview(t *testing.T) {
 	m := NewMailModel(nil, true)
@@ -1616,11 +1616,6 @@ func TestReplyComposePreservesHTMLTableQuoteAndLoadsPreview(t *testing.T) {
 	m.messages.Set([]mail.Message{orig})
 	m.SelectMessage(orig.ID)
 
-	var loadedQuoteHTML string
-	m.onLoadComposeQuoteHTML = func(raw string, _ bool) {
-		loadedQuoteHTML = raw
-	}
-
 	tt := myui.NewTester(BuildAppView(m), 1280, 820)
 	tt.Advance(100 * time.Millisecond)
 
@@ -1630,8 +1625,8 @@ func TestReplyComposePreservesHTMLTableQuoteAndLoadsPreview(t *testing.T) {
 	if !strings.Contains(m.composeQuotedHTML.Peek(), "<table>") || !strings.Contains(m.composeQuotedHTML.Peek(), "593.61") {
 		t.Fatalf("回复弹窗应完整保留原始表格 HTML，实际=%q", m.composeQuotedHTML.Peek())
 	}
-	if !strings.Contains(loadedQuoteHTML, "<table>") {
-		t.Fatalf("打开回复弹窗时应触发 onLoadComposeQuoteHTML 加载原始表格 HTML，实际=%q", loadedQuoteHTML)
+	if !strings.Contains(m.composeBodyHTML.Peek(), "<table>") || !mail.ComposeHTMLHasBlock(m.composeBodyHTML.Peek(), mail.ComposeQuoteAttr) {
+		t.Fatalf("打开回复弹窗时应把原始表格 HTML 放入正文编辑器的引用块，实际=%q", m.composeBodyHTML.Peek())
 	}
 
 	// 发送演示回复，校验生成的已发送邮件保留了完整表格 HTML
@@ -2282,11 +2277,9 @@ func TestVirtualListAndWebViewLazyRelease(t *testing.T) {
 	m.messages.Set(msgs)
 	m.selectedID.Set("v-000")
 
-	var loadedHTML, releasedHTML, loadedQuote, releasedQuote int
+	var loadedHTML, releasedHTML int
 	m.onLoadMessageHTML = func(_ mail.Message, _ bool) { loadedHTML++ }
 	m.onReleaseHTMLView = func() { releasedHTML++ }
-	m.onLoadComposeQuoteHTML = func(_ string, _ bool) { loadedQuote++ }
-	m.onReleaseComposeQuoteView = func() { releasedQuote++ }
 
 	tt := myui.NewTester(BuildAppView(m), 1400, 860)
 	tt.Advance(150 * time.Millisecond)
@@ -2311,19 +2304,20 @@ func TestVirtualListAndWebViewLazyRelease(t *testing.T) {
 		t.Fatalf("切回 HTML 邮件后应触发 onLoadMessageHTML 按需重建/加载")
 	}
 
-	// 打开带 HTML 原文的写信弹窗应按需加载，关闭后应立刻触发释放回调
-	m.composeQuotedHTML.Set("<table><tr><td>原文</td></tr></table>")
-	m.composeIncludeQuote.Set(true)
-	m.composeOpen.Set(true)
+	// 引用原文与正文共用一个编辑器，不再创建独立的引用原文 WebView
+	m.messages.Set([]mail.Message{{
+		ID: "quote-html", AccountID: "acc-1", FromName: "发件人", FromEmail: "user@example.com",
+		Subject: "原文", BodyText: "原文", BodyHTML: "<table><tr><td>原文</td></tr></table>",
+		Date: now, FolderRole: mail.RoleInbox, FolderIDs: []string{"INBOX"},
+	}})
+	m.SelectMessage("quote-html")
+	m.OpenReplyCompose("回复", "")
 	tt.Advance(100 * time.Millisecond)
-	if loadedQuote == 0 {
-		t.Fatalf("打开含 HTML 引用的写信弹窗应按需触发 onLoadComposeQuoteHTML")
+	if !mail.ComposeHTMLHasBlock(m.composeBodyHTML.Peek(), mail.ComposeQuoteAttr) || !strings.Contains(m.composeBodyHTML.Peek(), "<table>") {
+		t.Fatalf("引用原文应位于正文编辑器中，实际=%q", m.composeBodyHTML.Peek())
 	}
 	m.composeOpen.Set(false)
 	tt.Advance(100 * time.Millisecond)
-	if releasedQuote == 0 {
-		t.Fatalf("关闭写信弹窗后应立即触发 onReleaseComposeQuoteView 销毁 WebView")
-	}
 	assertZeroSignalViolations(t, tt)
 }
 

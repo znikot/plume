@@ -59,6 +59,9 @@ func newInlineImageHandlerWithCounter(engine *mail.Engine, servedBytes *atomic.I
 			hash = hash[:idx]
 		}
 		filePath, contentType, ok := engine.ResolveInlineImage(hash)
+		if !ok && engine.Store() != nil {
+			filePath, contentType, ok = engine.Store().SignatureImagePath(hash)
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -532,7 +535,6 @@ func Run(opts RunOptions) error {
 		trayCtrl     *trayController
 		webMgrMu     sync.Mutex
 		htmlWebMgr   *managedAutoHeightWebView
-		quoteWebMgr  *managedAutoHeightWebView
 		editorWebMgr *managedComposeEditorWebView
 		hibernateMu  sync.Mutex
 		hibernateTmr *time.Timer
@@ -565,19 +567,19 @@ func Run(opts RunOptions) error {
 					return
 				}
 				webMgrMu.Lock()
-				hm, qm, em := htmlWebMgr, quoteWebMgr, editorWebMgr
+				hm, em := htmlWebMgr, editorWebMgr
 				webMgrMu.Unlock()
 				releasedWeb := false
 				if hm != nil && hm.HasLiveWebView() {
 					hm.ScheduleRelease(0)
 					releasedWeb = true
 				}
-				if qm != nil && qm.HasLiveWebView() {
-					qm.ScheduleRelease(0)
-					releasedWeb = true
-				}
 				if em != nil && em.HasLiveWebView() {
 					em.ScheduleRelease(0)
+					releasedWeb = true
+				}
+				if model.onReleaseSignatureEditor != nil && model.signatureEditorView.Peek() != nil {
+					model.onReleaseSignatureEditor()
 					releasedWeb = true
 				}
 				log.Printf("[ui] 窗口隐藏休眠：已释放原生 WebView (released=%v) 并收缩本地缓存内存", releasedWeb)
@@ -608,20 +610,20 @@ func Run(opts RunOptions) error {
 		cancelWindowHibernate()
 		// 若此前隐藏/最小化休眠释放了 WebView，窗口恢复可见后立即按需无缝重建当前正在阅读的 HTML 邮件与写信引用
 		webMgrMu.Lock()
-		hm, qm, em := htmlWebMgr, quoteWebMgr, editorWebMgr
+		hm, em := htmlWebMgr, editorWebMgr
 		webMgrMu.Unlock()
 		if hm != nil && !hm.HasLiveWebView() && !model.preferPlainText.Peek() {
 			if cur := model.selectedMessage.Peek(); cur != nil && cur.HasHTML() {
 				hm.LoadMessageHTML(*cur, model.darkMode.Peek())
 			}
 		}
+		if model.onOpenSignatureEditor != nil && model.signatureEditorView.Peek() == nil &&
+			model.settingsOpen.Peek() && model.settingsTab.Peek() == "compose" && !model.signatureSourceMode.Peek() &&
+			len(model.accounts.Peek()) > 0 {
+			model.onOpenSignatureEditor(model.signatureText.Peek(), model.darkMode.Peek(), model.IsSmartisanPeek())
+		}
 		if em != nil && !em.HasLiveWebView() && model.composeOpen.Peek() {
 			em.Open(model.composeBodyHTML.Peek(), model.composeBody.Peek(), model.darkMode.Peek(), model.IsSmartisanPeek())
-		}
-		if qm != nil && !qm.HasLiveWebView() && model.composeOpen.Peek() && model.composeIncludeQuote.Peek() {
-			if rawQ := strings.TrimSpace(model.composeQuotedHTML.Peek()); rawQ != "" {
-				qm.LoadHTML(rawQ, model.darkMode.Peek())
-			}
 		}
 	}
 
@@ -713,7 +715,6 @@ func Run(opts RunOptions) error {
 		webAvailable := mygo.WebViewAvailable()
 		model.htmlViewCapable = webAvailable
 		model.composeEditorCapable = webAvailable
-		model.composeQuoteCapable = webAvailable
 
 		winOpts := buildInitialWindowOptions(model)
 		win := mygo.NewWindow(winOpts)
@@ -849,7 +850,6 @@ func Run(opts RunOptions) error {
 
 		// 极致轻量按需 WebView 管理器：
 		// 1. 阅读器 htmlView 仅在真正打开 HTML 邮件时按需创建，切纯文本/空目录延迟释放、窗口隐藏 10s 自动销毁、大图累计自动轮换回收；
-		// 2. 写信引用 composeQuoteView 启动时不预创建（0 进程 0 MB），仅在打开含 HTML 原文的回复/转发弹窗时现场创建，关闭即刻销毁。
 		if webAvailable {
 			hm := newManagedAutoHeightWebView(
 				win,
@@ -862,17 +862,6 @@ func Run(opts RunOptions) error {
 				&servedInlineImgBytes,
 				"reader-html",
 			)
-			qm := newManagedAutoHeightWebView(
-				win,
-				model,
-				model.composeQuoteView,
-				model.composeQuoteHeight,
-				360,
-				0,
-				0,
-				nil,
-				"compose-quote",
-			)
 			em := newManagedComposeEditorWebView(
 				win,
 				model,
@@ -880,23 +869,26 @@ func Run(opts RunOptions) error {
 				model.composeEditorHeight,
 			)
 			registerComposeEditorBridge(em)
+			sm := &managedSignatureEditorWebView{win: win, model: model, viewSig: model.signatureEditorView}
+			registerSignatureEditorBridge(sm)
+			model.signatureEditorCapable = true
+			model.onOpenSignatureEditor = sm.Open
+			model.onReleaseSignatureEditor = sm.Release
+			model.onReadSignatureEditor = sm.ReadSnapshot
+			model.onExecSignatureEditorCmd = sm.ExecCommand
+			model.onInsertSignatureImage = sm.InsertImage
+			model.onSetSignatureEditorTheme = sm.SetTheme
 			webMgrMu.Lock()
 			htmlWebMgr = hm
-			quoteWebMgr = qm
 			editorWebMgr = em
 			webMgrMu.Unlock()
 
 			model.htmlViewCapable = true
 			model.composeEditorCapable = true
-			model.composeQuoteCapable = true
 			model.onLoadHTML = hm.LoadHTML
 			model.onLoadMessageHTML = hm.LoadMessageHTML
 			model.onReleaseHTMLView = func() {
 				hm.ScheduleRelease(plainIdleReleaseDelay)
-			}
-			model.onLoadComposeQuoteHTML = qm.LoadHTML
-			model.onReleaseComposeQuoteView = func() {
-				qm.ScheduleRelease(0)
 			}
 			model.onOpenComposeEditor = em.Open
 			model.onReleaseComposeEditor = func() {
@@ -906,6 +898,7 @@ func Run(opts RunOptions) error {
 			model.onExecComposeEditorCmd = em.ExecCommand
 			model.onApplyComposeEditorMention = em.ApplyMention
 			model.onReadComposeEditorSnapshot = em.ReadSnapshot
+			model.onSetComposeEditorBlock = em.SetBlock
 		} else {
 			log.Printf("[ui] 当前运行环境不支持原生 WebView，将回退纯文本渲染")
 		}
@@ -1107,13 +1100,10 @@ func Run(opts RunOptions) error {
 		cancelWindowHibernate()
 		model.cancelAutoRestart(false)
 		webMgrMu.Lock()
-		hm, qm := htmlWebMgr, quoteWebMgr
+		hm := htmlWebMgr
 		webMgrMu.Unlock()
 		if hm != nil {
 			hm.ScheduleRelease(0)
-		}
-		if qm != nil {
-			qm.ScheduleRelease(0)
 		}
 		if model.win != nil && !model.win.IsDestroyed() && !model.win.IsMinimized() && !model.win.IsFullScreen() {
 			b := model.win.Bounds()

@@ -83,10 +83,8 @@ type MailModel struct {
 	win                  *mygo.Window
 	htmlView             *myui.Signal[*mygo.WebView]
 	composeEditorView    *myui.Signal[*mygo.WebView]
-	composeQuoteView     *myui.Signal[*mygo.WebView]
 	htmlViewCapable      bool
 	composeEditorCapable bool
-	composeQuoteCapable  bool
 	demoLocked           bool // 显式 --demo 启动时锁定演示隔离态，禁止任何后台回调混入真实账号数据
 	bgSnap               atomic.Pointer[bgRuntimeSnapshot]
 	reloadGen            atomic.Uint64
@@ -174,21 +172,34 @@ type MailModel struct {
 	expandedAcct *myui.Signal[map[string]bool]
 
 	// 外观、阅读与邮箱偏好（themeMode: "system" | "light" | "dark"，uiStyle: "smartisan" | "classic"）
-	themeMode                  *myui.Signal[string]
-	uiStyle                    *myui.Signal[string]
-	darkMode                   *myui.Signal[bool]
-	listDensity                *myui.Signal[string] // "comfortable" | "compact"
-	autoSyncMinutes            *myui.Signal[int]    // 0 / 1 / 3 / 5 / 15
-	syncLimit                  *myui.Signal[int]    // 30 / 50 / 100 / 200（默认 50）
-	groupByThread              *myui.Signal[bool]
-	markReadOnOpen             *myui.Signal[bool]
-	blockRemoteImages          *myui.Signal[bool]
-	includeQuoteOnReply        *myui.Signal[bool]
-	confirmBeforeSend          *myui.Signal[bool]
-	confirmSendPending         *myui.Signal[bool]
-	signatureEnabled           *myui.Signal[bool]
-	signatureText              *myui.Signal[string]
-	sigEditAccountID           *myui.Signal[string]
+	themeMode              *myui.Signal[string]
+	uiStyle                *myui.Signal[string]
+	darkMode               *myui.Signal[bool]
+	listDensity            *myui.Signal[string] // "comfortable" | "compact"
+	autoSyncMinutes        *myui.Signal[int]    // 0 / 1 / 3 / 5 / 15
+	syncLimit              *myui.Signal[int]    // 30 / 50 / 100 / 200（默认 50）
+	groupByThread          *myui.Signal[bool]
+	markReadOnOpen         *myui.Signal[bool]
+	blockRemoteImages      *myui.Signal[bool]
+	includeQuoteOnReply    *myui.Signal[bool]
+	confirmBeforeSend      *myui.Signal[bool]
+	confirmSendPending     *myui.Signal[bool]
+	signatureEnabled       *myui.Signal[bool]
+	signatureText          *myui.Signal[string]
+	signatureSourceMode    *myui.Signal[bool]
+	signatureEditorView    *myui.Signal[*mygo.WebView]
+	signatureEditorSeq     *myui.Signal[uint64]
+	signatureEditorCapable bool
+	sigEditAccountID       *myui.Signal[string]
+	signatureDrafts        map[string]string
+	signatureDraftEnabled  map[string]bool
+
+	onOpenSignatureEditor      func(initialHTML string, dark, smartisan bool)
+	onReleaseSignatureEditor   func()
+	onReadSignatureEditor      func(ctx context.Context) (string, bool)
+	onExecSignatureEditorCmd   func(cmd, value string)
+	onInsertSignatureImage     func(dataURL string)
+	onSetSignatureEditorTheme  func(dark, smartisan bool)
 	accountSignatures          *myui.Signal[map[string]store.AccountSignature]
 	aiSummaryOpen              *myui.Signal[bool]
 	metaExpanded               *myui.Signal[bool]
@@ -198,7 +209,6 @@ type MailModel struct {
 	preferPlainText            *myui.Signal[bool]
 	htmlBodyHeight             *myui.Signal[float32]
 	composeEditorHeight        *myui.Signal[float32]
-	composeQuoteHeight         *myui.Signal[float32]
 	aggregatedSenders          *myui.Signal[map[string]bool]
 
 	// AI 助手配置与摘要缓存
@@ -412,16 +422,22 @@ type MailModel struct {
 	onLoadHTML                  func(html string, dark bool)
 	onLoadMessageHTML           func(msg mail.Message, dark bool)
 	onReleaseHTMLView           func()
-	onLoadComposeQuoteHTML      func(html string, dark bool)
-	onReleaseComposeQuoteView   func()
 	onOpenComposeEditor         func(initialHTML, initialPlain string, dark, smartisan bool)
 	onReleaseComposeEditor      func()
 	onSetComposeEditorTheme     func(dark, smartisan bool)
 	onExecComposeEditorCmd      func(cmd, value string)
 	onApplyComposeEditorMention func(mention string)
 	onReadComposeEditorSnapshot func(ctx context.Context) (string, string, bool)
-	onSnoozeWakeNotify          func(mail.NewMailEvent)
-	onMenuSync                  func()
+	onSetComposeEditorBlock     func(kind, html string)
+
+	composePlainSigBlock   string
+	composePlainQuoteBlock string
+	composeFallbackPlain   string
+	composeBlocksReady     bool
+	composeSavedQuoteBlock string
+	composeDraftQuote      *myui.Signal[bool]
+	onSnoozeWakeNotify     func(mail.NewMailEvent)
+	onMenuSync             func()
 
 	// 联系人往来邮件弹窗与独立通讯录管理
 	contactDialogOpen   *myui.Signal[bool]
@@ -702,11 +718,12 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 
 	initAcctSigs := make(map[string]store.AccountSignature, len(prefs.AccountSignatures))
 	for k, v := range prefs.AccountSignatures {
-		txt := strings.TrimSpace(v.Text)
-		if txt == "" {
+		if !v.HasContent() {
 			continue
 		}
-		initAcctSigs[k] = store.AccountSignature{Enabled: v.Enabled, Text: txt}
+		v.Text = strings.TrimSpace(v.Text)
+		v.HTML = strings.TrimSpace(v.HTML)
+		initAcctSigs[k] = v
 	}
 	// 兼容迁移旧版全局签名到现有账号
 	if len(initAcctSigs) == 0 && strings.TrimSpace(prefs.SignatureText) != "" {
@@ -728,7 +745,6 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 		engine:                     engine,
 		htmlView:                   myui.NewSignal[*mygo.WebView](nil),
 		composeEditorView:          myui.NewSignal[*mygo.WebView](nil),
-		composeQuoteView:           myui.NewSignal[*mygo.WebView](nil),
 		stopCh:                     make(chan struct{}),
 		demoLocked:                 demo,
 		accounts:                   myui.NewSignalFunc(initAccts, nil),
@@ -789,8 +805,13 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 		confirmBeforeSend:          myui.NewSignal(prefs.ConfirmBeforeSend),
 		confirmSendPending:         myui.NewSignal(false),
 		signatureEnabled:           myui.NewSignal(initSigCfg.Enabled),
-		signatureText:              myui.NewSignal(initSigCfg.Text),
+		signatureText:              myui.NewSignal(signatureConfigHTML(initSigCfg)),
 		sigEditAccountID:           myui.NewSignal(initSigEditAcct),
+		signatureSourceMode:        myui.NewSignal(false),
+		signatureEditorView:        myui.NewSignal[*mygo.WebView](nil),
+		signatureEditorSeq:         myui.NewSignal[uint64](0),
+		signatureDrafts:            map[string]string{},
+		signatureDraftEnabled:      map[string]bool{},
 		accountSignatures:          myui.NewSignalFunc(initAcctSigs, nil),
 		aiSummaryOpen:              myui.NewSignal(false),
 		metaExpanded:               myui.NewSignal(false),
@@ -800,7 +821,6 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 		preferPlainText:            myui.NewSignal(prefs.PreferPlainText),
 		htmlBodyHeight:             myui.NewSignal[float32](540),
 		composeEditorHeight:        myui.NewSignal[float32](180),
-		composeQuoteHeight:         myui.NewSignal[float32](360),
 		aggregatedSenders:          myui.NewSignalFunc(prefs.AggregatedSenders, nil),
 		winWidth:                   prefs.WindowWidth,
 		winHeight:                  prefs.WindowHeight,
@@ -914,6 +934,7 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 		composeQuotedBody:          myui.NewSignal(""),
 		composeQuotedHTML:          myui.NewSignal(""),
 		composeIncludeQuote:        myui.NewSignal(true),
+		composeDraftQuote:          myui.NewSignal(false),
 		composeInReplyTo:           myui.NewSignal(""),
 		composeReferences:          myui.NewSignal(""),
 		composeThreadID:            myui.NewSignal(""),
@@ -1851,11 +1872,12 @@ func (m *MailModel) cloneAccountSignatures() map[string]store.AccountSignature {
 	cur := m.accountSignatures.Peek()
 	out := make(map[string]store.AccountSignature, len(cur))
 	for k, v := range cur {
-		txt := strings.TrimSpace(v.Text)
-		if txt == "" {
+		if !v.HasContent() {
 			continue
 		}
-		out[k] = store.AccountSignature{Enabled: v.Enabled, Text: txt}
+		v.Text = strings.TrimSpace(v.Text)
+		v.HTML = strings.TrimSpace(v.HTML)
+		out[k] = v
 	}
 	return out
 }
@@ -1881,7 +1903,7 @@ func (m *MailModel) AccountSignatureFor(acctID string) (store.AccountSignature, 
 		return store.AccountSignature{}, false
 	}
 	cfg, ok := m.accountSignatures.Peek()[acctID]
-	if !ok || strings.TrimSpace(cfg.Text) == "" {
+	if !ok || !cfg.HasContent() {
 		return store.AccountSignature{}, false
 	}
 	return cfg, true
@@ -1893,7 +1915,7 @@ func (m *MailModel) AccountSignatureGet(acctID string) (store.AccountSignature, 
 		return store.AccountSignature{}, false
 	}
 	cfg, ok := m.accountSignatures.Get()[acctID]
-	if !ok || strings.TrimSpace(cfg.Text) == "" {
+	if !ok || !cfg.HasContent() {
 		return store.AccountSignature{}, false
 	}
 	return cfg, true
@@ -1904,10 +1926,33 @@ func (m *MailModel) SelectSignatureAccount(acctID string) {
 	if acctID == "" {
 		acctID = m.resolveSignatureEditAccountID()
 	}
+	prevID := m.resolveSignatureEditAccountID()
+	if prevID != "" && prevID != acctID && !m.signatureSourceMode.Peek() && m.onReadSignatureEditor != nil && m.signatureEditorView.Peek() != nil {
+		target := acctID
+		m.syncSignatureEditorSnapshot(func() {
+			m.switchSignatureAccount(target)
+		})
+		return
+	}
+	m.switchSignatureAccount(acctID)
+}
+
+func (m *MailModel) switchSignatureAccount(acctID string) {
+	prevID := m.resolveSignatureEditAccountID()
+	if prevID != "" && prevID != acctID {
+		m.rememberSignatureDraft()
+	}
 	m.sigEditAccountID.Set(acctID)
 	cfg := m.accountSignatures.Peek()[acctID]
-	m.signatureEnabled.Set(cfg.Enabled && strings.TrimSpace(cfg.Text) != "")
-	m.signatureText.Set(cfg.Text)
+	if draft, ok := m.signatureDrafts[acctID]; ok && acctID != prevID {
+		m.signatureEnabled.Set(m.signatureDraftEnabled[acctID])
+		m.signatureText.Set(draft)
+	} else {
+		m.signatureEnabled.Set(cfg.Enabled && cfg.HasContent())
+		m.signatureText.Set(signatureConfigHTML(cfg))
+	}
+	m.signatureSourceMode.Set(false)
+	m.reloadSignatureEditor()
 }
 
 // OpenSignatureSettings 打开「设置 → 撰写与签名」并自动聚焦指定邮箱账号。
@@ -1924,10 +1969,10 @@ func (m *MailModel) SetSignatureEnabled(enabled bool) {
 	if acctID == "" {
 		return
 	}
-	txt := strings.TrimSpace(m.signatureText.Peek())
 	sigs := m.cloneAccountSignatures()
-	if txt != "" {
-		sigs[acctID] = store.AccountSignature{Enabled: enabled, Text: txt}
+	if cfg, ok := sigs[acctID]; ok && cfg.HasContent() {
+		cfg.Enabled = enabled
+		sigs[acctID] = cfg
 		m.accountSignatures.Set(sigs)
 		m.SavePrefs()
 	}
@@ -1935,19 +1980,50 @@ func (m *MailModel) SetSignatureEnabled(enabled bool) {
 
 // SaveSignature 持久化当前编辑邮箱的独立签名：首次配置非空签名时自动默认开启。
 func (m *MailModel) SaveSignature() {
+	if m.resolveSignatureEditAccountID() == "" {
+		m.Notify("请先添加邮箱账号后再配置签名")
+		return
+	}
+	m.syncSignatureEditorSnapshot(m.saveSignatureNow)
+}
+
+func (m *MailModel) saveSignatureNow() {
 	acctID := m.resolveSignatureEditAccountID()
 	if acctID == "" {
 		m.Notify("请先添加邮箱账号后再配置签名")
 		return
 	}
-	txt := strings.TrimSpace(m.signatureText.Peek())
+	raw := strings.TrimSpace(m.signatureText.Peek())
+	htmlSig := mail.SanitizeComposeHTML(signatureSourceFromEditor(raw))
+	if htmlSig != "" {
+		if st := m.signatureImageStore(); st != nil {
+			stored, err := mail.StoreSignatureImages(htmlSig, st, m.cachedInlineImage)
+			if err != nil {
+				if errors.Is(err, mail.ErrSignatureImageTooLarge) {
+					m.Notify(err.Error())
+				} else {
+					m.Notify("保存签名图片失败：" + err.Error())
+				}
+				m.flashActionState(m.sigSaveState, ActionError, 2200*time.Millisecond)
+				return
+			}
+			htmlSig = stored
+		}
+	}
+	if htmlSig != "" && !mail.SignatureHTMLHasContent(htmlSig) {
+		htmlSig = ""
+	}
 	sigs := m.cloneAccountSignatures()
-	if txt == "" {
+	if htmlSig == "" {
 		delete(sigs, acctID)
 		m.accountSignatures.Set(sigs)
 		m.signatureEnabled.Set(false)
 		m.signatureText.Set("")
+		delete(m.signatureDrafts, acctID)
+		delete(m.signatureDraftEnabled, acctID)
 		m.SavePrefs()
+		m.cleanupSignatureImages()
+		m.reloadSignatureEditor()
 		m.flashActionState(m.sigSaveState, ActionSuccess, 1600*time.Millisecond)
 		m.Notify("已清空该邮箱签名")
 		return
@@ -1956,14 +2032,25 @@ func (m *MailModel) SaveSignature() {
 	prev, hadPrev := sigs[acctID]
 	enabled := m.signatureEnabled.Peek()
 	// 首次为该邮箱配置签名（或此前内容为空）时，自动默认开启，符合发邮件默认带签名预期
-	if !hadPrev || strings.TrimSpace(prev.Text) == "" {
+	if !hadPrev || !prev.HasContent() {
 		enabled = true
 	}
 	m.signatureEnabled.Set(enabled)
-	m.signatureText.Set(txt)
-	sigs[acctID] = store.AccountSignature{Enabled: enabled, Text: txt}
+	m.signatureText.Set(htmlSig)
+	sigs[acctID] = store.AccountSignature{
+		Enabled: enabled,
+		Text:    mail.SignatureHTMLToPlain(htmlSig),
+		HTML:    htmlSig,
+		Format:  store.SignatureFormatHTML,
+	}
 	m.accountSignatures.Set(sigs)
+	delete(m.signatureDrafts, acctID)
+	delete(m.signatureDraftEnabled, acctID)
 	m.SavePrefs()
+	m.cleanupSignatureImages()
+	if !m.signatureSourceMode.Peek() {
+		m.reloadSignatureEditor()
+	}
 	m.flashActionState(m.sigSaveState, ActionSuccess, 1600*time.Millisecond)
 	if enabled {
 		m.Notify("已保存签名，该邮箱发邮件时将默认开启")
@@ -1977,6 +2064,10 @@ func (m *MailModel) ClearSignature() {
 	acctID := m.resolveSignatureEditAccountID()
 	m.signatureText.Set("")
 	m.signatureEnabled.Set(false)
+	delete(m.signatureDrafts, acctID)
+	delete(m.signatureDraftEnabled, acctID)
+	m.reloadSignatureEditor()
+	defer m.cleanupSignatureImages()
 	if acctID == "" {
 		return
 	}
@@ -6428,6 +6519,9 @@ func (m *MailModel) OpenReplyCompose(mode, presetBody string) {
 	m.composeAttachments.Set(nil)
 	m.composeDraftState.Set(ActionIdle)
 	m.composeFromMenuOpen.Set(false)
+	m.prepareIntegratedComposeContent()
+	m.composeBlocksReady = true
+	m.composeEditorSeq.Set(m.composeEditorSeq.Peek() + 1)
 	m.composeOpen.Set(true)
 }
 
@@ -6533,9 +6627,14 @@ func (m *MailModel) ToggleComposeSignatureInline() {
 	next := !m.composeSigEnabled.Peek()
 	m.composeSigEnabled.Set(next)
 	if next {
-		m.composeSigText.Set(strings.TrimSpace(cfg.Text))
+		m.composeSigText.Set(strings.TrimSpace(mail.SignatureHTMLToPlain(accountSignatureHTML(cfg))))
+		if strings.TrimSpace(m.composeSigText.Peek()) == "" {
+			m.composeSigText.Set("[图片]")
+		}
+		m.applyComposeSignatureBlock(m.composeSignatureBlockFor(fromID))
 	} else {
 		m.composeSigText.Set("")
+		m.applyComposeSignatureBlock("")
 	}
 }
 
@@ -6878,7 +6977,7 @@ func (m *MailModel) SuggestRecipientContacts(rawInput string) []ContactEntry {
 // ApplyRecipientSuggestion 将选中的联系人补全到收件人或抄送输入框，并自动追加分隔逗号。
 func (m *MailModel) ApplyRecipientSuggestion(sig *myui.Signal[string], c ContactEntry) {
 	raw := sig.Peek()
-	idx := strings.LastIndexAny(raw, ",，;")
+	idx := strings.LastIndexAny(raw, ",，;；")
 	prefix := ""
 	if idx >= 0 {
 		prefix = strings.TrimSpace(raw[:idx+1])
@@ -6941,7 +7040,7 @@ func (m *MailModel) ApplyBodyMention(c ContactEntry) {
 }
 
 func lastCommaToken(raw string) string {
-	idx := strings.LastIndexAny(raw, ",，;")
+	idx := strings.LastIndexAny(raw, ",，;；")
 	if idx < 0 {
 		return strings.TrimSpace(raw)
 	}
@@ -7031,9 +7130,15 @@ func (m *MailModel) resolveDefaultAccountSignature(acctID string) (string, bool)
 	if !ok || !cfg.Enabled {
 		return "", false
 	}
+	if !cfg.HasContent() {
+		return "", false
+	}
 	txt := strings.TrimSpace(cfg.Text)
 	if txt == "" {
-		return "", false
+		txt = strings.TrimSpace(mail.SignatureHTMLToPlain(accountSignatureHTML(cfg)))
+	}
+	if txt == "" {
+		txt = "[图片]"
 	}
 	return txt, true
 }
@@ -7065,6 +7170,9 @@ func (m *MailModel) OpenCompose(to, subject, body string) {
 	m.composeAttachments.Set(nil)
 	m.composeDraftState.Set(ActionIdle)
 	m.composeFromMenuOpen.Set(false)
+	m.prepareIntegratedComposeContent()
+	m.composeBlocksReady = true
+	m.composeEditorSeq.Set(m.composeEditorSeq.Peek() + 1)
 	m.composeOpen.Set(true)
 }
 
@@ -7088,6 +7196,11 @@ func (m *MailModel) SelectComposeAccount(accountID string) {
 	sigText, sigOn := m.resolveDefaultAccountSignature(targetID)
 	m.composeSigEnabled.Set(sigOn)
 	m.composeSigText.Set(sigText)
+	if sigOn {
+		m.applyComposeSignatureBlock(m.composeSignatureBlockFor(targetID))
+	} else {
+		m.applyComposeSignatureBlock("")
+	}
 }
 
 // CycleComposeAccount 在撰写/回复弹窗顺次切换发件账号，并自动将正文签名同步切换为新账号的独立签名。
@@ -7163,56 +7276,27 @@ func (m *MailModel) sendComposedEmailNow(asDraft bool) {
 			replyOnly = "[图片]"
 		}
 	}
-	sigText := ""
-	if m.composeSigEnabled.Peek() {
-		sigText = strings.TrimSpace(m.composeSigText.Peek())
-	}
+	// 签名和引用原文已经包含在正文编辑器的内容中，发送时直接使用编辑器内容，不再额外拼接。
 	body := replyOnly
-	if sigText != "" {
-		body = appendSignatureBlock(body, sigText)
-	}
 	bodyHTML := ""
-
-	// 组装发件内容：
-	// - 纯文本版按标准引用拼接，供极少数纯文本客户端兜底（签名分割线采用清晰连续细横线而非 "--"）；
-	// - 只要包含富文本正文、Markdown 语法、签名或引用原文，即自动构造标准 HTML 版并走 multipart/alternative 发送
-	//   （含内嵌图片时自动升级 multipart/related + cid:），确保主流收件端稳定渲染表格、样式与截图。
-	var qh, qm, qb, qHTML, qPlainForHTML string
 	isForward := m.composeTitle.Peek() == "转发"
-	if m.composeIncludeQuote.Peek() {
-		qh = strings.TrimSpace(m.composeQuotedHeader.Peek())
-		qm = strings.TrimSpace(m.composeQuotedMeta.Peek())
-		qb = strings.TrimSpace(m.composeQuotedBody.Peek())
-		qHTML = strings.TrimSpace(m.composeQuotedHTML.Peek())
-		if qh != "" || qb != "" {
-			var combined strings.Builder
-			if body != "" {
-				combined.WriteString(body)
-				combined.WriteString("\n\n")
-			}
-			if qh != "" {
-				combined.WriteString(qh)
-				combined.WriteString("\n")
-			}
-			if isForward {
-				combined.WriteString(qb)
-			} else {
-				for _, line := range strings.Split(qb, "\n") {
-					combined.WriteString("> ")
-					combined.WriteString(line)
-					combined.WriteString("\n")
-				}
-			}
-			body = strings.TrimSpace(combined.String())
-		}
-		if qHTML == "" && qb != "" {
-			qPlainForHTML = qb
-			if isForward && qm != "" && strings.HasPrefix(qPlainForHTML, qm) {
-				qPlainForHTML = strings.TrimSpace(strings.TrimPrefix(qPlainForHTML, qm))
-			}
-		}
+	integratedHTML := replyHTML
+	if !m.richComposeEditorActive() || integratedHTML == "" && replyOnly != "" && m.composeEditorView.Peek() == nil {
+		integratedHTML = m.fallbackIntegratedHTML()
 	}
-	bodyHTML = mail.BuildComposedEmailHTMLRich(replyHTML, replyOnly, sigText, qh, qm, qHTML, qPlainForHTML, isForward)
+	if strings.TrimSpace(integratedHTML) != "" {
+		if asDraft {
+			bodyHTML = mail.WrapIntegratedComposeDraftHTML(integratedHTML)
+		} else {
+			bodyHTML = mail.WrapIntegratedComposeHTML(integratedHTML)
+		}
+		if !isForward {
+			body = integratedPlainWithQuotePrefix(integratedHTML, replyOnly)
+		}
+		bodyHTML = m.expandComposeInlineImages(bodyHTML)
+	} else if replyOnly != "" {
+		bodyHTML = mail.WrapIntegratedComposeHTML(mail.PlainSignatureToHTML(replyOnly))
+	}
 
 	m.confirmSendPending.Set(false)
 	if sub == "" {
@@ -7272,8 +7356,8 @@ func (m *MailModel) sendComposedEmailNow(asDraft bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		sendHTML := bodyHTML
-		if m.engine != nil && strings.Contains(sendHTML, mail.InlineImageRefPrefix) {
-			sendHTML = m.engine.ExpandInlineImages(sendHTML)
+		if strings.Contains(sendHTML, mail.InlineImageRefPrefix) {
+			sendHTML = m.expandComposeInlineImages(sendHTML)
 		}
 		req := mail.SendRequest{
 			AccountID:   fromAcct.ID,

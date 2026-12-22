@@ -285,7 +285,8 @@ func renderComposeDialog(m *MailModel) {
 		smartisan := isSmartisanUI()
 		hasQuote := myui.NewMemo(func() bool {
 			return strings.TrimSpace(m.composeQuotedBody.Get()) != "" ||
-				strings.TrimSpace(m.composeQuotedHTML.Get()) != ""
+				strings.TrimSpace(m.composeQuotedHTML.Get()) != "" ||
+				m.composeDraftQuote.Get()
 		})
 		hasAttachments := myui.NewMemo(func() bool {
 			return len(m.composeAttachments.Get()) > 0
@@ -750,70 +751,32 @@ func renderComposeDialog(m *MailModel) {
 			})
 		})
 
-		// 5. 通栏一体化滚动正文区（正文输入框 + 正文下方直接平铺原邮件内容，单一滚动条一滑到底）
-		myui.ScrollView().Style(
+		// 5. 通栏一体化正文区：正文编辑框占满邮件头和工具栏下方的剩余空间，内容超出时在编辑框内部滚动
+		myui.Column().Style(
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
+			s.Height(s.Fill),
 			s.Background(uiCardBg()),
 		).Children(func() {
 			myui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(14, 22, 28, 22),
+				s.Height(s.Fill),
+				s.Grow(1),
+				s.MinHeight(0),
+				s.Padding(14, 22, 16, 22),
 				s.Gap(12),
 			).Children(func() {
-				// 动态估算正文高度：有原文或签名时保持紧凑舒适的输入起步高度，随输入内容自然延展
-				showSigBlock := myui.NewMemo(func() bool {
-					return m.composeSigEnabled.Get() && strings.TrimSpace(m.composeSigText.Get()) != ""
-				})
 				useRichEditor := myui.NewMemo(func() bool {
 					return m.composeEditorCapable || m.composeEditorView.Get() != nil
-				})
-				editorHeight := myui.NewMemo(func() float32 {
-					h := m.composeEditorHeight.Get()
-					if hasQuote.Get() && m.composeIncludeQuote.Get() {
-						if h < 120 {
-							h = 120
-						}
-					} else if showSigBlock.Get() {
-						if h < 180 {
-							h = 180
-						}
-					} else {
-						if h < 300 {
-							h = 300
-						}
-					}
-					return h
-				})
-				bodyHeight := myui.NewMemo(func() float32 {
-					txt := m.composeBody.Get()
-					lines := 1
-					for _, seg := range strings.Split(txt, "\n") {
-						rlen := len([]rune(seg))
-						lines += max(1, (rlen+52)/52)
-					}
-					h := float32(lines)*24 + 28
-					if hasQuote.Get() && m.composeIncludeQuote.Get() {
-						if h < 104 {
-							h = 104
-						}
-					} else if showSigBlock.Get() {
-						if h < 180 {
-							h = 180
-						}
-					} else {
-						if h < 340 {
-							h = 340
-						}
-					}
-					return h
 				})
 
 				myui.Show(useRichEditor, func() {
 					myui.Box().Style(
 						s.Width(s.Fill),
-						s.Height(func() s.Length { return s.Px(editorHeight.Get()) }),
+						s.Height(s.Fill),
+						s.Grow(1),
+						s.MinHeight(0),
 						s.Background(uiCardBg()),
 					).Children(func() {
 						myui.DynamicOn(m.composeEditorView.Get, func(wv *mygo.WebView) {
@@ -824,13 +787,15 @@ func renderComposeDialog(m *MailModel) {
 					})
 				}, func() {
 					myui.TextAreaBase(m.composeBody).
-						Placeholder("撰写正文，输入 @ 可补全联系人…").
+						Placeholder("请输入邮件正文").
 						OnSubmit(func() {
 							m.SendComposedEmail(false)
 						}).
 						Style(
 							s.Width(s.Fill),
-							s.Height(func() s.Length { return s.Px(bodyHeight.Get()) }),
+							s.Height(s.Fill),
+							s.Grow(1),
+							s.MinHeight(0),
 							s.Padding(2, 0),
 							s.Background(s.Transparent),
 							s.FontSize(14),
@@ -916,115 +881,6 @@ func renderComposeDialog(m *MailModel) {
 					})
 				})
 
-				// 独立签名块：以精致的 1px 水平分割线取代生硬的 "--"，保持正文编辑区纯净
-				myui.Show(showSigBlock, func() {
-					myui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(2, 0, 6, 0),
-						s.Gap(10),
-					).Children(func() {
-						myui.Box().Style(
-							s.Width(56),
-							s.Height(1),
-							s.Background(uiBorderCol()),
-						)
-						myui.Text(m.composeSigText).Selectable().Style(
-							s.Width(s.Fill),
-							s.FontSize(13),
-							s.LineHeight(1.68),
-							s.TextColor(uiTextSecondaryCol()),
-						)
-					})
-				})
-
-				// 附带原邮件内容：HTML 原文使用原生 WebView 完整保留表格与富排版，纯文本原文沿用简洁竖线引用
-				showQuote := myui.NewMemo(func() bool {
-					return hasQuote.Get() && m.composeIncludeQuote.Get()
-				})
-				hasQuotedHTML := myui.NewMemo(func() bool {
-					return (m.composeQuoteCapable || m.composeQuoteView.Get() != nil) && strings.TrimSpace(m.composeQuotedHTML.Get()) != ""
-				})
-				hasQuotedMeta := myui.NewMemo(func() bool {
-					return hasQuotedHTML.Get() && strings.TrimSpace(m.composeQuotedMeta.Get()) != ""
-				})
-				quoteAccent := colAccentIndigo
-				if smartisan {
-					quoteAccent = smAccent
-				}
-				myui.Show(showQuote, func() {
-					myui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(8, 0, 4, 0),
-						s.Gap(10),
-					).Children(func() {
-						myui.Row().Style(
-							s.Width(s.Fill),
-							s.Padding(0, 0, 0, 12),
-							s.BorderWidth(0, 0, 0, 2),
-							s.BorderColor(quoteAccent),
-						).Children(func() {
-							myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-								myui.Text(m.composeQuotedHeader).Style(
-									s.Width(s.Fill),
-									s.FontSize(12.5),
-									s.FontWeight(s.Medium),
-									s.TextColor(quoteAccent),
-								)
-								myui.Show(hasQuotedMeta, func() {
-									var metaBoxSt s.Attr
-									if smartisan {
-										metaBoxSt = s.Of(s.Width(s.Fill), s.Padding(8, 12), smWellAttr(true, 8))
-									} else {
-										metaBoxSt = s.Of(
-											s.Width(s.Fill),
-											s.Padding(8, 12),
-											s.Radius(8),
-											s.Background(colSubtleBg),
-											s.BorderWidth(1),
-											s.BorderColor(colBorderSubtle),
-										)
-									}
-									myui.Box().Style(metaBoxSt).Children(func() {
-										myui.Text(m.composeQuotedMeta).Selectable().Style(
-											s.Width(s.Fill),
-											s.FontSize(12),
-											s.LineHeight(1.6),
-											s.TextColor(uiTextSecondaryCol()),
-										)
-									})
-								})
-								myui.Show(hasQuotedHTML, func() {
-									myui.Box().Style(
-										s.Width(s.Fill),
-										s.Height(func() s.Length {
-											h := m.composeQuoteHeight.Get()
-											if h < 140 {
-												h = 140
-											}
-											return s.Px(h)
-										}),
-										s.Radius(10),
-										s.Overflow(s.Clip),
-										s.Background(uiCardBg()),
-									).Children(func() {
-										myui.DynamicOn(m.composeQuoteView.Get, func(wv *mygo.WebView) {
-											if wv != nil {
-												myui.WebView(wv).Style(s.Width(s.Fill), s.Height(s.Fill))
-											}
-										})
-									})
-								}, func() {
-									myui.Text(m.composeQuotedBody).Selectable().Style(
-										s.Width(s.Fill),
-										s.FontSize(13.5),
-										s.LineHeight(1.72),
-										s.TextColor(uiTextSecondaryCol()),
-									)
-								})
-							})
-						})
-					})
-				})
 			})
 		})
 	})
@@ -1299,7 +1155,7 @@ func renderComposeMarkdownToolbar(m *MailModel, hasQuote, hasAttachments *myui.M
 				)
 			}
 			myui.Row().Style(quoteBtnSt).OnClick(func() {
-				m.composeIncludeQuote.Set(!m.composeIncludeQuote.Peek())
+				m.SetComposeIncludeQuote(!m.composeIncludeQuote.Peek())
 			}).Children(func() {
 				if smartisan {
 					myui.Show(m.composeIncludeQuote, func() {
@@ -1344,87 +1200,6 @@ func renderComposeFieldRow(label, placeholder string, sig *myui.Signal[string]) 
 				s.TextColor(uiTextPrimaryCol()),
 				s.Background(s.Transparent),
 			)
-	})
-}
-
-// renderComposeRecipientRow 带实时高频联系人自动补全的收件人 / 抄送输入行。
-func renderComposeRecipientRow(m *MailModel, label, placeholder string, sig *myui.Signal[string]) {
-	smartisan := isSmartisanUI()
-	suggestions := myui.NewMemoFunc(func() []ContactEntry {
-		return m.SuggestRecipientContacts(sig.Get())
-	}, nil)
-	hasSug := myui.NewMemo(func() bool {
-		return len(suggestions.Get()) > 0
-	})
-
-	myui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		renderComposeFieldRow(label, placeholder, sig)
-		myui.Show(hasSug, func() {
-			myui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(4, 0, 4, 62),
-				s.Gap(6),
-				s.Wrap(true),
-			).Children(func() {
-				myui.For(suggestions, func(c ContactEntry) string {
-					return c.Email + "|" + c.Name + "|" + c.Group + "|" + strconv.FormatBool(c.Starred)
-				}, func(c ContactEntry) {
-					entry := c
-					avBg, avFg, avBorder := avatarColorsFor(entry.Email)
-					var sugSt s.Attr
-					if smartisan {
-						sugSt = s.Of(
-							s.Padding(4, 10),
-							s.Gap(6),
-							s.Align(s.Center),
-							s.Cursor(s.CursorPointer),
-							smButtonAttr(true, 8, true),
-						)
-					} else {
-						sugSt = s.Of(
-							s.Padding(4, 10),
-							s.Radius(8),
-							s.Gap(6),
-							s.Align(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Background(colMetaCardBg),
-							s.BorderWidth(1),
-							s.BorderColor(colBorder),
-							s.Hover(s.Background(colAccentSoft), s.BorderColor(colAccentBlue)),
-							s.Pressed(s.Scale(0.97)),
-							myui.Animate(trTactile),
-						)
-					}
-					myui.Row().Style(sugSt).OnClick(func() {
-						m.ApplyRecipientSuggestion(sig, entry)
-					}).Children(func() {
-						myui.Row().Style(
-							s.Width(18), s.Height(18), s.Radius(9), centerBoth,
-							s.Background(avBg),
-							s.BorderWidth(1),
-							s.BorderColor(avBorder),
-						).Children(func() {
-							myui.Text(mail.AvatarInitials(entry.Name, entry.Email)).Style(
-								s.FontSize(9.5), s.FontWeight(s.Semibold), s.TextColor(avFg),
-							)
-						})
-						if entry.Starred {
-							myui.Icon(icoStarFilled).Style(s.Width(11), s.Height(11), s.TextColor(colAccentAmber))
-						}
-						myui.Text(entry.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()))
-						if groups := mail.ParseContactGroups(entry.Group); len(groups) > 0 {
-							myui.Row().Style(
-								s.Height(17), s.Padding(0, 6), centerBoth,
-								smMiniTagAttr(smartisan, colAccentBlue, colAccentSoft, 4),
-							).Children(func() {
-								myui.Text(groups[0]).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(uiAccentCol()))
-							})
-						}
-						myui.Text(entry.Email).Style(s.FontSize(11.5), s.TextColor(uiTextMutedCol()))
-					})
-				})
-			})
-		})
 	})
 }
 
@@ -3721,40 +3496,14 @@ func renderSettingsComposeTab(m *MailModel) {
 
 				// 5. 签名编辑区与底部操作行
 				myui.Column().Style(s.Width(s.Fill), s.Padding(2, 0, 14, 0), s.Gap(10)).Children(func() {
-					myui.Text("签名内容").Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(uiTextSecondaryCol()))
-					sigArea := myui.TextAreaBase(m.signatureText).
-						Placeholder("例如：Alex Chen\nProduct Engineering")
-					if smartisan {
-						sigArea.Style(
-							s.Width(s.Fill),
-							s.Height(112),
-							s.Padding(10, 12),
-							smTextAreaAttr(true, 9),
-							s.FontSize(13),
-							s.LineHeight(1.55),
-							s.TextColor(smText),
-						)
-					} else {
-						sigArea.Style(
-							s.Width(s.Fill),
-							s.Height(112),
-							s.Padding(10, 12),
-							s.Radius(9),
-							s.Background(colCardBg),
-							s.BorderWidth(1),
-							s.BorderColor(colBorder),
-							s.FontSize(13),
-							s.LineHeight(1.55),
-							s.TextColor(colTextPrimary),
-						)
-					}
+					renderSignatureEditor(m)
 					myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 						myui.Text(func() string {
 							if strings.TrimSpace(m.signatureText.Get()) == "" {
 								return "填写签名并保存后，该邮箱发邮件将默认开启签名"
 							}
 							if m.signatureEnabled.Get() {
-								return "发邮件时将以 -- 分隔并自动附加在正文末尾"
+								return "发邮件时将以分割线附加在正文底部，可使用 HTML 格式和图片；图片建议使用本地图片，远程图片可能被收件方拦截"
 							}
 							return "保存后可在写邮件窗口右上角按需临时开启"
 						}).Style(s.FontSize(11.5), s.TextColor(uiTextMutedCol()))

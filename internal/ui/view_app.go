@@ -137,45 +137,48 @@ func BuildAppView(m *MailModel) func() {
 			}
 		})
 
-		// 撰写/回复弹窗内附带 HTML 原文时按需加载至独立原生 WebView，完整保留表格与富文本排版
-		type composeQuoteKey struct {
-			open      bool
-			include   bool
-			dark      bool
-			smartisan bool
-			blockImg  bool
-			htmlLen   int
-			htmlHead  string
+		// 设置页签名可视化编辑器：仅在设置窗口的「撰写与签名」页且处于可视化模式时创建
+		type signatureEditorKey struct {
+			active bool
+			seq    uint64
 		}
-		myui.Watch(func() composeQuoteKey {
-			raw := m.composeQuotedHTML.Get()
-			head := raw
-			if len(head) > 128 {
-				head = head[:128]
-			}
-			return composeQuoteKey{
-				open:      m.composeOpen.Get(),
-				include:   m.composeIncludeQuote.Get(),
-				dark:      m.darkMode.Get(),
-				smartisan: m.IsSmartisan(),
-				blockImg:  m.blockRemoteImages.Get(),
-				htmlLen:   len(raw),
-				htmlHead:  head,
-			}
-		}, func(next, prev composeQuoteKey) {
+		myui.Watch(func() signatureEditorKey {
+			active := m.settingsOpen.Get() && m.settingsTab.Get() == "compose" &&
+				!m.signatureSourceMode.Get() && len(m.accounts.Get()) > 0 &&
+				(m.signatureEditorCapable || m.signatureEditorView.Get() != nil)
+			return signatureEditorKey{active: active, seq: m.signatureEditorSeq.Get()}
+		}, func(next, prev signatureEditorKey) {
 			if next == prev {
 				return
 			}
-			if !next.open || !next.include || next.htmlLen == 0 {
-				if m.onReleaseComposeQuoteView != nil {
-					m.onReleaseComposeQuoteView()
-				} else if m.onLoadComposeQuoteHTML != nil {
-					m.onLoadComposeQuoteHTML("", next.dark)
+			if !next.active {
+				if m.onReleaseSignatureEditor != nil {
+					m.onReleaseSignatureEditor()
 				}
 				return
 			}
-			if m.onLoadComposeQuoteHTML != nil {
-				m.onLoadComposeQuoteHTML(m.composeQuotedHTML.Peek(), next.dark)
+			if m.onOpenSignatureEditor != nil {
+				m.onOpenSignatureEditor(m.signatureText.Peek(), m.darkMode.Peek(), m.IsSmartisanPeek())
+			}
+		})
+
+		type signatureEditorThemeKey struct {
+			active    bool
+			dark      bool
+			smartisan bool
+		}
+		myui.Watch(func() signatureEditorThemeKey {
+			return signatureEditorThemeKey{
+				active:    m.settingsOpen.Get() && m.settingsTab.Get() == "compose",
+				dark:      m.darkMode.Get(),
+				smartisan: m.IsSmartisan(),
+			}
+		}, func(next, prev signatureEditorThemeKey) {
+			if next == prev || !next.active {
+				return
+			}
+			if m.onSetSignatureEditorTheme != nil {
+				m.onSetSignatureEditorTheme(next.dark, next.smartisan)
 			}
 		})
 

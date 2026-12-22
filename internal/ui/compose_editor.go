@@ -18,15 +18,19 @@ import (
 
 	"github.com/egoist/mygo"
 	myui "github.com/egoist/mygo/ui"
+
+	"github.com/KevinXC5/plume/internal/mail"
 )
 
 // composeEditorSyncPayload 是写信富文本编辑器同步回 Go 状态的负载。
 type composeEditorSyncPayload struct {
-	Session uint64  `json:"session"`
-	HTML    string  `json:"html"`
-	Text    string  `json:"text"`
-	Mention string  `json:"mention"`
-	Height  float32 `json:"height"`
+	Session      uint64  `json:"session"`
+	HTML         string  `json:"html"`
+	Text         string  `json:"text"`
+	Mention      string  `json:"mention"`
+	Height       float32 `json:"height"`
+	HasSignature *bool   `json:"hasSignature"`
+	HasQuote     *bool   `json:"hasQuote"`
 }
 
 // composeEditorBridge 为写信富文本编辑器提供受严格 Page 身份校验的 Go 回调服务，
@@ -236,10 +240,35 @@ func (mw *managedComposeEditorWebView) handleSync(p composeEditorSyncPayload) {
 		mw.model.composeBodyHTML.Set(p.HTML)
 		mw.model.composeBody.Set(p.Text)
 		mw.model.composeMentionContext.Set(p.Mention)
+		mw.model.syncComposeBlockState(p.HasSignature, p.HasQuote)
 		if clamped > 0 {
 			mw.heightSig.Set(clamped)
 		}
 	})
+}
+
+// SetBlock 在写信编辑器中设置或移除签名块、引用块。
+func (mw *managedComposeEditorWebView) SetBlock(kind, htmlStr string) {
+	if mw == nil {
+		return
+	}
+	mw.mu.Lock()
+	wv := mw.wv
+	mw.mu.Unlock()
+	if wv == nil || wv.IsDestroyed() {
+		return
+	}
+	fn := "setSignature"
+	if kind == "quote" {
+		fn = "setQuote"
+	}
+	valJSON, _ := json.Marshal(mail.SignatureImagesToEditorSrc(htmlStr))
+	js := fmt.Sprintf("window.__plumeEditor && window.__plumeEditor.%s(%s);", fn, string(valJSON))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = wv.Page().EvalContext(ctx, js)
+	}()
 }
 
 func (mw *managedComposeEditorWebView) handleSubmit(p composeEditorSyncPayload) {
@@ -551,10 +580,13 @@ const composeEditorDocTemplate = `<!doctype html>
     font-size: 14px;
     line-height: 1.7;
     -webkit-font-smoothing: antialiased;
-    overflow: hidden;
+    height: 100%;
+    overflow: auto;
   }
   #editor {
-    min-height: 108px;
+    position: relative;
+    min-height: 100%;
+    box-sizing: border-box;
     padding: 2px 0 12px 0;
     outline: none;
     word-break: break-word;
@@ -562,11 +594,13 @@ const composeEditorDocTemplate = `<!doctype html>
     background: transparent;
     caret-color: var(--accent);
   }
-  #editor:empty::before {
+  #editor.plume-placeholder::before {
     content: attr(data-placeholder);
     color: var(--muted);
     pointer-events: none;
-    display: block;
+    position: absolute;
+    left: var(--placeholder-left, 0px);
+    top: var(--placeholder-top, 2px);
   }
   #editor p { margin: 0 0 6px 0; }
   #editor h1, #editor h2, #editor h3 { margin: 10px 0 6px 0; line-height: 1.38; }
@@ -624,10 +658,30 @@ const composeEditorDocTemplate = `<!doctype html>
     margin: 6px 0;
     padding-left: 22px;
   }
+  /* HTML 签名保留自身排版，不受编辑器对图片、表格和段落的默认修饰影响。 */
+  #editor [data-plume-signature] img {
+    border-radius: 0;
+    margin: 0;
+    display: inline;
+    max-width: 100%;
+    height: auto;
+  }
+  #editor [data-plume-signature] table {
+    margin: 0;
+    font-size: inherit;
+  }
+  #editor [data-plume-signature] td,
+  #editor [data-plume-signature] th {
+    min-width: 0;
+  }
+  /* cid: 图片依赖邮件 MIME 部件，编辑器无法加载；隐藏无法显示的图片，避免出现裂图图标。 */
+  #editor img[src^="cid:" i] {
+    display: none !important;
+  }
 </style>
 </head>
 <body>
-<div id="editor" contenteditable="true" spellcheck="false" data-placeholder="撰写正文，输入 @ 可补全联系人，支持粘贴表格与截图…"></div>
+<div id="editor" contenteditable="true" spellcheck="false" data-placeholder="请输入邮件正文"></div>
 <script nonce="__NONCE__">
 (() => {
   const SESSION = __SESSION__;
@@ -983,7 +1037,9 @@ const composeEditorDocTemplate = `<!doctype html>
       html: cleanHTML,
       text: plain,
       mention: getCaretMentionContext(),
-      height: measureHeight()
+      height: measureHeight(),
+      hasSignature: hasBlock('data-plume-signature'),
+      hasQuote: hasBlock('data-plume-quote')
     };
   }
 
@@ -1039,14 +1095,34 @@ const composeEditorDocTemplate = `<!doctype html>
 
     if (htmlData.trim() !== '') {
       e.preventDefault();
-      const cleaned = sanitizePastedHTML(htmlData);
-      if (cleaned.trim() !== '') {
-        document.execCommand('insertHTML', false, cleaned);
-      } else if (plainData) {
-        document.execCommand('insertText', false, plainData);
+      const insertPasted = (html) => {
+        const cleaned = sanitizePastedHTML(html);
+        if (cleaned.trim() !== '') {
+          document.execCommand('insertHTML', false, cleaned);
+        } else if (plainData) {
+          document.execCommand('insertText', false, plainData);
+        }
+        saveSelection();
+        scheduleSync(true);
+      };
+      // 从其他邮件客户端复制的签名常用 cid: 引用图片。剪贴板同时带有图片文件时，
+      // 按顺序把 cid: 图片替换为图片数据，避免粘贴后只剩无法显示的引用。
+      if (/src\s*=\s*["']?cid:/i.test(htmlData) && imageFiles.length > 0) {
+        saveSelection();
+        Promise.all(imageFiles.map((file) => compressImageFile(file))).then((urls) => {
+          let next = 0;
+          const replaced = htmlData.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["']?)cid:[^"'\s>]*\2/gi, (match, prefix, quote) => {
+            const url = urls[next];
+            next++;
+            if (!url) return match;
+            return prefix + '"' + url + '"';
+          });
+          restoreSelection();
+          insertPasted(replaced);
+        });
+        return;
       }
-      saveSelection();
-      scheduleSync(true);
+      insertPasted(htmlData);
       return;
     }
 
@@ -1196,6 +1272,9 @@ const composeEditorDocTemplate = `<!doctype html>
       case 'italic':
         document.execCommand('italic', false);
         break;
+      case 'underline':
+        document.execCommand('underline', false);
+        break;
       case 'strike':
         document.execCommand('strikeThrough', false);
         break;
@@ -1307,6 +1386,75 @@ const composeEditorDocTemplate = `<!doctype html>
     editor.innerHTML = initHTML;
   }
 
+  // 正文为空时显示占位文字。写信编辑器中，签名块和引用原文块不算正文内容。
+  function updatePlaceholder() {
+    const composeBody = editor.getAttribute('data-placeholder') === '请输入邮件正文';
+    const clone = editor.cloneNode(true);
+    if (composeBody) {
+      clone.querySelectorAll('[data-plume-signature], [data-plume-quote]').forEach((node) => node.remove());
+    }
+    const text = (clone.textContent || '').replace(/[\u00a0\u200b\s]/g, '');
+    const media = clone.querySelector('img, table, hr, video, audio');
+    editor.classList.toggle('plume-placeholder', !text && !media);
+  }
+  updatePlaceholder();
+  editor.addEventListener('input', updatePlaceholder);
+  editor.addEventListener('compositionstart', () => editor.classList.remove('plume-placeholder'));
+  editor.addEventListener('compositionend', updatePlaceholder);
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(updatePlaceholder).observe(editor, { childList: true, subtree: true, characterData: true });
+  }
+
+  function blockNode(attr) {
+    return editor.querySelector('[' + attr + ']');
+  }
+
+  function fragmentFromHTML(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html || '';
+    return tpl.content;
+  }
+
+  // 在引用块之前、正文之后设置签名块；html 为空时移除签名块
+  function setSignatureBlock(html) {
+    const saved = lastRange ? lastRange.cloneRange() : null;
+    const cur = blockNode('data-plume-signature');
+    if (cur) {
+      const prev = cur.previousSibling;
+      cur.remove();
+      if (prev && prev.nodeType === 1 && prev.tagName === 'DIV' && prev.innerHTML === '<br>' && !prev.attributes.length) {
+        prev.remove();
+      }
+    }
+    if (html) {
+      const frag = fragmentFromHTML(html);
+      const quote = blockNode('data-plume-quote');
+      if (quote) {
+        editor.insertBefore(frag, quote);
+      } else {
+        editor.appendChild(frag);
+      }
+    }
+    if (saved && editor.contains(saved.commonAncestorContainer)) {
+      lastRange = saved;
+    }
+    scheduleSync(true);
+  }
+
+  // 在编辑器末尾设置引用块；html 为空时移除引用块
+  function setQuoteBlock(html) {
+    const cur = blockNode('data-plume-quote');
+    if (cur) cur.remove();
+    if (html) {
+      editor.appendChild(fragmentFromHTML(html));
+    }
+    scheduleSync(true);
+  }
+
+  function hasBlock(attr) {
+    return !!blockNode(attr);
+  }
+
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => measureHeight()).observe(editor);
   }
@@ -1320,7 +1468,10 @@ const composeEditorDocTemplate = `<!doctype html>
     setTheme: applyTheme,
     exec: execFormat,
     applyMention: applyMention,
-    snapshot: getSnapshot
+    snapshot: getSnapshot,
+    setSignature: setSignatureBlock,
+    setQuote: setQuoteBlock,
+    hasBlock: hasBlock
   };
 })();
 </script>
