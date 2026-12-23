@@ -34,11 +34,18 @@
         },
         {
           "glass" : true,
-          "hidden" : true,
           "hidden-specializations" : [
+            {
+              "appearance" : "light",
+              "value" : true
+            },
             {
               "appearance" : "dark",
               "value" : false
+            },
+            {
+              "appearance" : "tinted",
+              "value" : true
             }
           ],
           "image-name" : "plume-dark.svg",
