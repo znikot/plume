@@ -13,13 +13,16 @@
 - **双形态图标体系**：
   - `mygo.json` 通过 `macos.icon`（`resources/AppIcon.icon`）与 `icon`（`resources/icon.png`）配置应用图标，CI 默认在 `macos-26-intel` 上构建 macOS 产物以避开 ARM64 公共池排队并编译含浅/深/Liquid Glass 变体的 `Assets.car`（可通过 `workflow_dispatch` 切换 `macos-26` / `macos-15`）；
   - 运行时通过 `internal/ui/dockicon_darwin.go`（`purego/objc`）随深浅主题实时同步 Dock 图标。
+- **顶栏安全区与截图一致性**：macOS `TitleBarHiddenInset` 顶栏中线统一为 `25.5pt`（Windows/Linux 为 `29pt`），红绿灯水平安全区统一通过 `myui.Current().TitleBar()` 动态读取，严禁硬编码旧版红绿灯宽度；`internal/ui/screenshots_test.go` 中的红绿灯为无头离屏手绘，改动顶栏左上角布局须以真机窗口核验为准，并同步保持测试 `SetTitleBar` 与绘制坐标一致。
+- **本地草稿保护**：目录同步、UIDVALIDITY 重置与缓存清理必须保留本地草稿、外置正文、内嵌图和关联附件。附件未就绪时拦截发送和另存，允许重试或逐个移除失效附件。另存至本机时保留云端原稿。
+- **单二进制本地 CLI 安全边界**：GUI 与 CLI 共用同一 `./cmd/plume` 二进制（Windows CLI 经 `AttachConsole` 附着父控制台）；本地控制服务（`internal/control`，`127.0.0.1:0` + 随机 Bearer Token + `0600` 权限 `plume.run.json`）与命令行软链/`plume.cmd`（`internal/cliinstall`）须保持**默认彻底关闭**，仅由用户在「设置 → AI 助手 → 本地 CLI」显式开启时建链启动，切回关闭时立即停服、删发现文件并验身后安全移除软链；CLI 仅面向 AI 整理邮件（`readonly` / `organize` 分级），严禁暴露发信、草稿、永久删除、改账号或凭据导出接口。
 
 ## 端到端测试与真机验收规范
 
 涉及界面交互、窗口与弹窗生命周期、原生菜单、剪贴板复制粘贴、WebView 渲染或 JS↔Go 桥接的改动，不能仅靠常规单元测试，须按以下三层使用 MyGo 自带测试与自动化工具完成真机验收（均支持无前台/锁屏态运行，无需系统辅助功能权限）：
 
 1. **无头视图单元测试**（`mygo/ui.NewTester`）：覆盖布局、状态流转、快捷键、右键菜单与信号违规检查（`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites`），通过 `make test` 执行。
-2. **真机窗口自动化验证**（`plugins/automation`）：使用 `-tags e2e` 构建临时二进制并挂载 Unix 域套接字（`cmd/plume/automation_e2e.go`，正式发布构建自动排除），按本次改动路径用 `mygo-automation` 驱动 `windows` / `tree` / `act` / `input` / `menu` / `idle` / `capture` 并视觉核验截图：
+2. **真机窗口自动化验证**（`plugins/automation`）：使用 `-tags e2e` 构建临时二进制并挂载 Unix 域套接字（`cmd/plume/automation_e2e.go`，正式发布构建自动排除），按本次改动路径用 `mygo-automation` 驱动 `open` / `windows` / `snapshot` / `click` / `press` / `menu` / `screenshot` 并视觉核验截图：
    - `CGO_ENABLED=0 go build -tags e2e -o /tmp/plume-e2e ./cmd/plume`
    - `MYGO_AUTOMATION=/tmp/plume-e2e.sock /tmp/plume-e2e --data-dir /tmp/plume-e2e-data`
 3. **真实原生 WebView 端到端测试**：通过 `make test-e2e` 在真实系统 WebView（macOS WKWebView / Windows WebView2）中实测阅读器与写信富文本编辑器的 DOM 渲染、深浅色切换、`copy`/`paste` 富文本与表格清洗、`/inline-img/` 私有协议内嵌图、`window.mygo.call` IPC 桥接以及外发 MIME 往返闭环（参考 `internal/ui/compose_webview_e2e_test.go`）。
@@ -39,5 +42,6 @@ make test      # 仅执行单元测试（make test-e2e 仅跑真机 WebView 测�
 
 发布由 `.github/workflows/release.yml` 全自动完成：
 1. **发版前核对并更新文档**：同步检查并更新 `README.md`、`AGENTS.md`，并保持 `mygo.json` 与 `internal/version/version.go` 版本号一致；若界面、核心功能、快捷键、更新策略或包体积有变化，一并更新对应说明，必要时运行 `make screenshots` 刷新 `docs/screenshots/` 下的脱敏预览截图。
-2. 确认仓库 Secrets 已配置 `DEEPSEEK_API_KEY`（调用 `deepseek-v4-flash` 自动生成面向用户的中文更新日志）与 `MYGO_UPDATER_PRIVATE_KEY`（与 `mygo.json` 中 `updates.publicKey` 配对的 Ed25519 私钥，本地由 `go tool mygo keygen` 生成并保存在 `~/Library/Application Support/mygo/update-keys/mygo-update.key`）。
+2. 确认仓库 Secrets 已配置 `DEEPSEEK_API_KEY`（调用 `deepseek-v4-flash` 自动生成面向用户的中文更新日志，并自动提取本版本合并的外部社区 PR 在对应更新条目末尾致谢）与 `MYGO_UPDATER_PRIVATE_KEY`（与 `mygo.json` 中 `updates.publicKey` 配对的 Ed25519 私钥，本地由 `go tool mygo keygen` 生成并保存在 `~/Library/Application Support/mygo/update-keys/mygo-update.key`）。
 3. 推送语义化标签 `git tag vX.Y.Z && git push origin vX.Y.Z` 触发全自动测试、三平台打包（`darwin/arm64`、`darwin/amd64`、`windows/amd64`）、Ed25519 签名 `.tar.gz` 与 `.delta` 增量补丁生成、完整性校验、`checksums.txt` 与正式 Release 发布；也支持通过 `workflow_dispatch` 指定已有标签与 `macos_runner`（默认 `macos-26-intel`，可选 `macos-26` / `macos-15` / `macos-15-intel`）手动重跑。
+4. **发版流水线按 Job 粒度 Fail-Fast 监听**：监控发版进度时**禁止直接使用 `gh run watch`**（它会等并发的 macOS 构建全部跑完才退出，导致 `check` 等早期 job 失败后迟迟无法感知）；须轮询 `repos/KevinXC5/plume/actions/runs/<run_id>/jobs`（并做好单次网络抖动重试），只要任一 job 的 `conclusion` 为 `failure` / `timed_out` / `cancelled`，立即通过 `https://api.github.com/repos/KevinXC5/plume/actions/jobs/<job_id>/logs` 拉取失败日志（无需等整个 run 结束）、第一时间取消仍在跑的无效构建并汇报修复；全部 job 绿灯后再核验 Release 产物齐全。

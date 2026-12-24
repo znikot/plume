@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -1085,8 +1086,9 @@ func replaceAccountFoldersTx(tx *sql.Tx, accountID string, folders []Folder, now
 	return nil
 }
 
-// UpdateFolderSyncState 单独更新指定文件夹的远端总数、UIDVALIDITY 与最近成功同步时间。
-func (m *MailDB) UpdateFolderSyncState(accountID, folderID string, total int, uidValidity uint32, syncedAt time.Time) error {
+// UpdateFolderSyncState 单独更新指定文件夹的远端总数、可选未读数、UIDVALIDITY 与最近成功同步时间。
+// 当 unread >= 0 时一并覆盖该文件夹的未读数，避免单目录同步清空后残留过期远端未读计数。
+func (m *MailDB) UpdateFolderSyncState(accountID, folderID string, total int, unread int, uidValidity uint32, syncedAt time.Time) error {
 	if m == nil || accountID == "" || folderID == "" {
 		return nil
 	}
@@ -1103,12 +1105,47 @@ func (m *MailDB) UpdateFolderSyncState(accountID, folderID string, total int, ui
 	_, err := m.db.Exec(`
 		UPDATE folders
 		SET total = ?,
+		    unread = CASE WHEN ? >= 0 THEN ? ELSE unread END,
 		    uid_validity = CASE WHEN ? > 0 THEN ? ELSE uid_validity END,
 		    last_synced_at = CASE WHEN ? > 0 THEN ? ELSE last_synced_at END,
 		    updated_at = ?
 		WHERE account_id = ? AND id = ?
-	`, total, int64(uidValidity), int64(uidValidity), syncedNs, syncedNs, now, accountID, folderID)
+	`, total, unread, unread, int64(uidValidity), int64(uidValidity), syncedNs, syncedNs, now, accountID, folderID)
 	return err
+}
+
+// UpdateFoldersCounts 在单个事务中批量更新指定账号下受影响文件夹的未读数与邮件总数。
+func (m *MailDB) UpdateFoldersCounts(accountID string, updatedFolders []Folder) error {
+	if m == nil || accountID == "" || len(updatedFolders) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.db == nil {
+		return sql.ErrConnDone
+	}
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE folders SET unread = ?, total = ?, updated_at = ? WHERE account_id = ? AND id = ?`)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixNano()
+	for _, f := range updatedFolders {
+		if f.ID == "" {
+			continue
+		}
+		if _, err := stmt.Exec(f.Unread, f.Total, now, accountID, f.ID); err != nil {
+			_ = stmt.Close()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	return tx.Commit()
 }
 
 // UpsertMessages 在单个事务内批量写入或更新邮件元数据、压缩 HTML 正文、内嵌图索引与 FTS5 索引。
@@ -2116,7 +2153,7 @@ func (m *MailDB) pruneOrphanPartsLocked(candidates []string) {
 	}
 }
 
-// ClearAll 清空全部离线邮件缓存、删除所有 256 桶内嵌图片并执行 VACUUM 与 WAL 截断，真正回收磁盘空间。
+// ClearAll 保留仅存于本地的草稿，正文和图片关联由外键级联清理。
 func (m *MailDB) ClearAll() error {
 	if m == nil {
 		return nil
@@ -2131,11 +2168,13 @@ func (m *MailDB) ClearAll() error {
 	if err != nil {
 		return err
 	}
+	// 伪 UID 中含 NUL，须按字节匹配。先保留草稿，全文索引与主表共享 rowid。
+	if _, err = tx.Exec(`DELETE FROM messages WHERE instr(CAST(remote_id AS BLOB), ?) != 1`, []byte(localDraftPrefix)); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	for _, q := range []string{
-		`DELETE FROM messages_fts;`,
-		`DELETE FROM message_images;`,
-		`DELETE FROM message_bodies;`,
-		`DELETE FROM messages;`,
+		`DELETE FROM messages_fts WHERE rowid NOT IN (SELECT rowid FROM messages);`,
 		`DELETE FROM folders;`,
 		`DELETE FROM trash_origins;`,
 		`DELETE FROM pending_read_ops;`,
@@ -2151,10 +2190,38 @@ func (m *MailDB) ClearAll() error {
 	_, _ = m.db.Exec(`VACUUM;`)
 	_, _ = m.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
 	_, _ = m.db.Exec(`PRAGMA shrink_memory;`)
-	if m.partsDir != "" {
-		_ = os.RemoveAll(m.partsDir)
+	// 同一张内嵌图可能同时被草稿和普通邮件引用。
+	rows, err := m.db.Query("SELECT DISTINCT content_hash FROM message_images")
+	if err != nil {
+		return err
 	}
-	return nil
+	defer rows.Close()
+	keep := make(map[string]bool)
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return err
+		}
+		keep[hash] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if m.partsDir == "" {
+		return nil
+	}
+	return filepath.WalkDir(m.partsDir, func(path string, d os.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !IsValidInlineImageHash(d.Name()) || keep[d.Name()] || m.isPartInFlight(d.Name()) {
+			return nil
+		}
+		return os.Remove(path)
+	})
 }
 
 // ShrinkMemory 收缩 SQLite 内存页缓存并按需截断 WAL，适合窗口隐藏后台休眠或大批量同步完成后调用。
@@ -2381,24 +2448,86 @@ func (m *MailDB) LoadPendingReadOps(accountID string) ([]PendingReadRecord, erro
 // SearchLocalIDs 基于 SQLite rowid 对齐的 FTS5 trigram 索引执行本地毫秒级全文搜索，返回按时间倒序排列的邮件 ID 列表。
 // 3 字符及以上的中英文任意子串直走 trigram 倒排索引；1~2 字符短词在 messages_fts 上叠加 LIKE 过滤，完整覆盖外置压缩正文。
 func (m *MailDB) SearchLocalIDs(accountID, query string, limit int) ([]string, error) {
-	if m == nil {
-		return nil, nil
-	}
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return nil, nil
-	}
+	return m.SearchLocalIDsByField(accountID, query, SearchFieldAll, limit)
+}
+
+// SearchLocalIDsByField 按指定搜索字段执行本地 SQLite FTS5 / 元数据检索。
+func (m *MailDB) SearchLocalIDsByField(accountID, query string, field SearchField, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 200
 	}
+	var ids []string
+	err := m.visitLocalIDsByField(context.Background(), accountID, query, field, limit, func(id string) { ids = append(ids, id) })
+	return ids, err
+}
 
+// 视图复用完整命中集合，先截断再按账号、目录或联系人过滤会漏掉旧邮件。
+// 直接逐行收集 ID，无需在 SQLite 排序或加载正文。
+func (m *MailDB) visitLocalIDs(ctx context.Context, accountID, query string, limit int, visit func(string)) error {
+	return m.visitLocalIDsByField(ctx, accountID, query, SearchFieldAll, limit, visit)
+}
+
+func (m *MailDB) visitLocalIDsByField(ctx context.Context, accountID, query string, field SearchField, limit int, visit func(string)) error {
+	q := strings.TrimSpace(query)
+	if m == nil || q == "" {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.closed || m.db == nil {
-		return nil, sql.ErrConnDone
+		return sql.ErrConnDone
 	}
 
-	ftsQuery, shortTokens := splitTrigramAndShortTokens(q)
+	f := NormalizeSearchField(field)
+
+	// 收件人与附件文件名存储在主表 JSON 列中，直接按分词 LIKE 检索
+	if f == SearchFieldTo || f == SearchFieldAttachment {
+		tokens := strings.Fields(q)
+		if len(tokens) == 0 {
+			return nil
+		}
+		var (
+			sqlBuf strings.Builder
+			args   []any
+		)
+		sqlBuf.WriteString(`SELECT m.id FROM messages m WHERE 1 = 1`)
+		if accountID != "" {
+			sqlBuf.WriteString(` AND m.account_id = ?`)
+			args = append(args, accountID)
+		}
+		if f == SearchFieldAttachment {
+			sqlBuf.WriteString(` AND m.has_attach = 1`)
+		}
+		for _, tok := range tokens {
+			pat := "%" + escapeLike(strings.ToLower(tok)) + "%"
+			if f == SearchFieldTo {
+				sqlBuf.WriteString(` AND (lower(m.to_json) LIKE ? ESCAPE '\' OR lower(m.cc_json) LIKE ? ESCAPE '\')`)
+				args = append(args, pat, pat)
+			} else {
+				sqlBuf.WriteString(` AND lower(m.attachments_json) LIKE ? ESCAPE '\'`)
+				args = append(args, pat)
+			}
+		}
+		if limit > 0 {
+			sqlBuf.WriteString(` ORDER BY m.date_unix_ns DESC, m.id DESC LIMIT ?`)
+			args = append(args, limit)
+		}
+		rows, err := m.db.QueryContext(ctx, sqlBuf.String(), args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			visit(id)
+		}
+		return rows.Err()
+	}
+
+	ftsQuery, shortTokens := splitTrigramAndShortTokensByField(q, f)
 	var (
 		sqlBuf strings.Builder
 		args   []any
@@ -2418,47 +2547,73 @@ func (m *MailDB) SearchLocalIDs(accountID, query string, limit int) ([]string, e
 	}
 	for _, tok := range shortTokens {
 		pat := "%" + escapeLike(strings.ToLower(tok)) + "%"
-		sqlBuf.WriteString(` AND (
-			lower(f.subject) LIKE ? ESCAPE '\' OR
-			lower(f.from_name) LIKE ? ESCAPE '\' OR
-			lower(f.from_email) LIKE ? ESCAPE '\' OR
-			lower(f.snippet) LIKE ? ESCAPE '\' OR
-			lower(f.body_text) LIKE ? ESCAPE '\'
-		)`)
-		args = append(args, pat, pat, pat, pat, pat)
+		switch f {
+		case SearchFieldFrom:
+			sqlBuf.WriteString(` AND (lower(f.from_name) LIKE ? ESCAPE '\' OR lower(f.from_email) LIKE ? ESCAPE '\')`)
+			args = append(args, pat, pat)
+		case SearchFieldSubject:
+			sqlBuf.WriteString(` AND lower(f.subject) LIKE ? ESCAPE '\'`)
+			args = append(args, pat)
+		case SearchFieldBody:
+			sqlBuf.WriteString(` AND (lower(f.snippet) LIKE ? ESCAPE '\' OR lower(f.body_text) LIKE ? ESCAPE '\')`)
+			args = append(args, pat, pat)
+		default:
+			sqlBuf.WriteString(` AND (
+				lower(f.subject) LIKE ? ESCAPE '\' OR
+				lower(f.from_name) LIKE ? ESCAPE '\' OR
+				lower(f.from_email) LIKE ? ESCAPE '\' OR
+				lower(f.snippet) LIKE ? ESCAPE '\' OR
+				lower(f.body_text) LIKE ? ESCAPE '\'
+			)`)
+			args = append(args, pat, pat, pat, pat, pat)
+		}
 	}
-	sqlBuf.WriteString(` ORDER BY m.date_unix_ns DESC, m.id DESC LIMIT ?`)
-	args = append(args, limit)
+	if limit > 0 {
+		sqlBuf.WriteString(` ORDER BY m.date_unix_ns DESC, m.id DESC LIMIT ?`)
+		args = append(args, limit)
+	}
 
-	rows, err := m.db.Query(sqlBuf.String(), args...)
+	rows, err := m.db.QueryContext(ctx, sqlBuf.String(), args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 
-	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, err
+			return err
 		}
-		ids = append(ids, id)
+		visit(id)
 	}
-	return ids, rows.Err()
+	return rows.Err()
 }
 
 // splitTrigramAndShortTokens 将搜索串拆分为 >=3 字符的 FTS5 trigram 短语查询与 1~2 字符的短词列表。
 func splitTrigramAndShortTokens(raw string) (ftsQuery string, shortTokens []string) {
+	return splitTrigramAndShortTokensByField(raw, SearchFieldAll)
+}
+
+func splitTrigramAndShortTokensByField(raw string, field SearchField) (ftsQuery string, shortTokens []string) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
 		return "", nil
+	}
+	colPrefix := ""
+	switch NormalizeSearchField(field) {
+	case SearchFieldFrom:
+		colPrefix = "{from_name from_email} : "
+	case SearchFieldSubject:
+		colPrefix = "subject : "
+	case SearchFieldBody:
+		colPrefix = "{snippet body_text} : "
 	}
 	var ftsParts []string
 	for _, f := range fields {
 		if utf8.RuneCountInString(f) >= 3 {
 			cleaned := strings.ReplaceAll(f, `"`, `""`)
 			if cleaned != "" {
-				ftsParts = append(ftsParts, `"`+cleaned+`"`)
+				ftsParts = append(ftsParts, colPrefix+`"`+cleaned+`"`)
 			}
 		} else if f != "" {
 			shortTokens = append(shortTokens, f)

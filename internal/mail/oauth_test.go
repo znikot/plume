@@ -9,7 +9,7 @@ import (
 )
 
 func TestXOAUTH2InitialResponse(t *testing.T) {
-	raw := xoauth2InitialResponse("user@example.com", "tok")
+	raw := buildXOAuth2InitialResponse("user@example.com", "tok")
 	want := "user=user@example.com\x01auth=Bearer tok\x01\x01"
 	if string(raw) != want {
 		t.Fatalf("payload mismatch: %q", raw)

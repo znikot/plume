@@ -304,6 +304,100 @@ func TestLoadOlderMessagesUsesStableBeforeUID(t *testing.T) {
 	}
 }
 
+func TestLoadOlderMessagesByUIDReachingEndPreventsSubsequentSyncRebound(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New failed: %v", err)
+	}
+	eng, err := NewEngine(st)
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	defer eng.Close()
+
+	acct := AccountConfig{ID: "acct-uid-end", Provider: ProviderIMAP, Email: "end@example.com"}
+	phase := "load_older"
+	now := time.Now()
+	prov := &phase2StubProvider{
+		syncFn: func(_ context.Context, opts SyncOptions) (*SyncResult, error) {
+			if phase == "load_older" {
+				// 模拟 BeforeUID 翻页到达最后一页：IMAPProvider 返回 OldestSeq=0、HasMore=false
+				return &SyncResult{
+					Messages: []Message{{
+						ID:         acct.ID + ":INBOX\x0010",
+						RemoteID:   "INBOX\x0010",
+						AccountID:  acct.ID,
+						FolderIDs:  []string{"INBOX"},
+						FolderRole: RoleInbox,
+						Date:       now.Add(-48 * time.Hour),
+					}},
+					TotalMessages: 142,
+					OldestSeq:     0,
+					OldestUID:     10,
+					HasMore:       false,
+					SyncedAt:      now,
+				}, nil
+			}
+			// 模拟后续首屏常规同步，远端删了 1 封导致 TotalMessages 减少、OldestSeq 比初始 93 更小
+			return &SyncResult{
+				Messages: []Message{{
+					ID:         acct.ID + ":INBOX\x00200",
+					RemoteID:   "INBOX\x00200",
+					AccountID:  acct.ID,
+					FolderIDs:  []string{"INBOX"},
+					FolderRole: RoleInbox,
+					Date:       now,
+				}},
+				TotalMessages: 141,
+				OldestSeq:     92,
+				OldestUID:     150,
+				HasMore:       true,
+				SyncedAt:      now.Add(time.Minute),
+			}, nil
+		},
+	}
+
+	eng.mu.Lock()
+	eng.accounts = []AccountConfig{acct}
+	eng.providers[acct.ID] = prov
+	eng.messages[acct.ID] = []Message{
+		{ID: acct.ID + ":INBOX\x00200", RemoteID: "INBOX\x00200", AccountID: acct.ID, FolderIDs: []string{"INBOX"}, FolderRole: RoleInbox, Date: now},
+		{ID: acct.ID + ":INBOX:local-draft-1", RemoteID: localDraftPrefix + "1", AccountID: acct.ID, FolderIDs: []string{"INBOX"}, FolderRole: RoleDrafts, Date: now},
+	}
+	eng.folderPages[acct.ID+"\x00INBOX"] = FolderPageState{
+		TotalMessages: 142,
+		OldestSeq:     93,
+		OldestUID:     50,
+		HasMore:       true,
+	}
+	eng.mu.Unlock()
+
+	_, hasMore, err := eng.LoadOlderMessages(context.Background(), acct.ID, "INBOX", 50, nil)
+	if err != nil {
+		t.Fatalf("LoadOlderMessages failed: %v", err)
+	}
+	if hasMore {
+		t.Fatal("触底后 LoadOlderMessages 应返回 hasMore=false")
+	}
+	ps := eng.FolderPage(acct.ID, "INBOX")
+	if ps.HasMore || ps.OldestSeq != 1 {
+		t.Fatalf("BeforeUID 触底后应归 1 且 HasMore=false，实际 %+v", ps)
+	}
+	if ps.LoadedMessages != 2 {
+		t.Fatalf("FolderPage.LoadedMessages 应统计非本地草稿缓存封数=2，实际 %d", ps.LoadedMessages)
+	}
+
+	// 紧接着触发一次常规首屏同步，已触底的目录不应因删信后 res.OldestSeq=92<93 把 HasMore 翻回 true
+	phase = "periodic_refresh"
+	if _, err := eng.SyncAccount(context.Background(), acct.ID, SyncOptions{FolderID: "INBOX", MaxResults: 50}); err != nil {
+		t.Fatalf("periodic SyncAccount failed: %v", err)
+	}
+	psAfter := eng.FolderPage(acct.ID, "INBOX")
+	if psAfter.HasMore || psAfter.OldestSeq != 1 {
+		t.Fatalf("触底后的目录在后续常规同步后不应回弹为 HasMore=true，实际 %+v", psAfter)
+	}
+}
+
 func TestEnsureFullMessagePreservesConcurrentReadState(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {
@@ -349,5 +443,41 @@ func TestEnsureFullMessagePreservesConcurrentReadState(t *testing.T) {
 	}
 	if updated.Unread || !updated.Starred || !updated.BodyFullLoaded {
 		t.Fatalf("EnsureFullMessage 回写不得覆盖并发已读/加星状态: Unread=%v Starred=%v Full=%v", updated.Unread, updated.Starred, updated.BodyFullLoaded)
+	}
+}
+
+func TestSelectOlderUIDWindowSkipsCachedTailWithoutSkippingMiddleHoles(t *testing.T) {
+	// 模拟真实收件箱：前部有云端搜索遗留的旧 UID（1..3），中间 4..10 未缓存，尾部 11..20 为重启前已连续缓存的历史邮件
+	allUIDs := make([]imap.UID, 0, 20)
+	for i := 1; i <= 20; i++ {
+		allUIDs = append(allUIDs, imap.UID(i))
+	}
+	cached := map[uint32]Message{}
+	for _, u := range []uint32{1, 2, 3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20} {
+		cached[u] = Message{ID: "cached"}
+	}
+
+	// 1. 首次分页（每页 4 封）：应跳过尾部 11..20，直接命中 7, 8, 9, 10，且 hasMore=true（4..6 仍未缓存）
+	win1, oldest1, more1 := selectOlderUIDWindow(allUIDs, 4, cached, true)
+	if len(win1) != 4 || win1[0] != 7 || win1[3] != 10 || oldest1 != 7 || !more1 {
+		t.Fatalf("第一页应直达 7..10 且 hasMore=true，实际 win=%v oldest=%d more=%v", win1, oldest1, more1)
+	}
+
+	// 2. 下一页（< 7）：候选 1..6，4..6 未缓存、1..3 已缓存；每页 4 封取出 3..6，但 1..2 已全在缓存，应直接 hasMore=false 触底
+	win2, oldest2, more2 := selectOlderUIDWindow(allUIDs[:6], 4, cached, true)
+	if len(win2) != 4 || win2[0] != 3 || win2[3] != 6 || oldest2 != 3 || more2 {
+		t.Fatalf("第二页拉完 4..6 后剩余 1..2 均已缓存，应直接 hasMore=false，实际 win=%v oldest=%d more=%v", win2, oldest2, more2)
+	}
+
+	// 3. 全部已缓存时应直接返回空窗口与 hasMore=false
+	winAll, oldestAll, moreAll := selectOlderUIDWindow(allUIDs[:3], 4, cached, true)
+	if len(winAll) != 0 || oldestAll != 1 || moreAll {
+		t.Fatalf("全部已缓存时应直接触底，实际 win=%v oldest=%d more=%v", winAll, oldestAll, moreAll)
+	}
+
+	// 4. UIDVALIDITY 变更（canUseCache=false）不得跳过任何 UID
+	winReset, oldestReset, moreReset := selectOlderUIDWindow(allUIDs, 4, cached, false)
+	if len(winReset) != 4 || winReset[0] != 17 || winReset[3] != 20 || oldestReset != 17 || !moreReset {
+		t.Fatalf("canUseCache=false 时应从尾部 17..20 重新拉取，实际 win=%v oldest=%d more=%v", winReset, oldestReset, moreReset)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/KevinXC5/plume/internal/ai"
 	"github.com/KevinXC5/plume/internal/mail"
+	"github.com/KevinXC5/plume/internal/store"
 )
 
 var accountColorOptions = []string{
@@ -289,7 +290,7 @@ func renderComposeDialog(m *MailModel) {
 				m.composeDraftQuote.Get()
 		})
 		hasAttachments := myui.NewMemo(func() bool {
-			return len(m.composeAttachments.Get()) > 0
+			return len(m.composeAttachments.Get()) > 0 || m.draftAttachmentStatus.Get() != ""
 		})
 
 		// 1. 简洁顶部栏（左：弹窗标题；右：存草稿 + 发送 + 关闭）
@@ -697,6 +698,23 @@ func renderComposeDialog(m *MailModel) {
 				s.Wrap(true),
 				s.Align(s.Center),
 			).Children(func() {
+				myui.Show(func() bool { return m.draftAttachmentStatus.Get() != "" }, func() {
+					myui.Text(m.draftAttachmentStatus).Style(s.FontSize(12), s.TextColor(uiTextPrimaryCol()), s.Cursor(s.CursorPointer)).OnClick(m.retryDraftAttachments)
+				})
+				myui.Show(func() bool { return m.draftAttachmentStatus.Get() != draftLoading && len(m.draftMissing.Get()) > 0 }, func() {
+					myui.For(m.draftMissing, func(item draftAttachment) int { return item.index }, func(item draftAttachment) {
+						name := sanitizeAttachmentFilename(item.att.Filename)
+						label := name
+						if chars := []rune(name); len(chars) > 23 {
+							label = string(chars[:12]) + "…" + string(chars[len(chars)-9:])
+						}
+						myui.Row().Style(s.Height(26), s.Padding(0, 9), s.Radius(7), s.Align(s.Center), s.Background(colDangerSoft), s.Cursor(s.CursorPointer)).Tooltip("仅从当前编辑内容中移除 " + name).OnClick(func() {
+							m.removeFailedDraftAttachment(item)
+						}).Children(func() {
+							myui.Text("移除 "+label).Style(s.FontSize(12), s.TextColor(colAccentRed))
+						})
+					})
+				})
 				myui.For(m.composeAttachments, func(a mail.OutgoingAttachment) string { return a.Path }, func(att mail.OutgoingAttachment) {
 					item := att
 					var attPillSt s.Attr
@@ -2079,7 +2097,7 @@ func providerCardMeta(pt mail.ProviderType, fallback string) (name, domain strin
 	case mail.ProviderGmail:
 		return "Gmail", "gmail.com"
 	case mail.ProviderOutlook:
-		return "Outlook", "live.com"
+		return "Outlook", "outlook.com / M365"
 	case mail.ProviderQQ:
 		return "QQ 邮箱", "qq.com"
 	case mail.Provider163:
@@ -2109,164 +2127,195 @@ func renderAddAccountPane(m *MailModel) {
 		s.Padding(20, 24),
 		s.Gap(14),
 	).Children(func() {
-		// 5 列等宽品牌服务商选择卡片网格（带统一 Logo 瓷片底座、Magic Move 选中滑移底壳与右上角勾标）
-		myui.Row().Style(
+		// 3×2 等宽品牌服务商选择卡片网格（紧凑横向排布，带统一 Logo 瓷片底座、Magic Move 选中滑移底壳与右上角勾标）
+		myui.Column().Style(
 			s.Width(s.Fill),
 			s.Gap(10),
 		).Children(func() {
-			for _, preset := range mail.AllPresets {
-				p := preset
-				cardTitle, cardSub := providerCardMeta(p.Type, p.ShortLabel)
-				isSel := myui.NewMemo(func() bool {
-					return m.addProviderType.Get() == p.Type
-				})
-				isHovered := myui.NewSignal(false)
-
-				var cardSt s.Attr
-				if smartisan {
-					cardSt = s.Of(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.Height(94),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							if isSel.Get() {
-								return smProvSel
-							}
-							return smProvIdle
-						}),
-					)
-				} else {
-					cardSt = s.Of(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.Height(94),
-						s.Radius(12),
-						s.Cursor(s.CursorPointer),
-						s.Background(func() s.Color {
-							if isSel.Get() {
-								return s.Transparent
-							}
-							if isHovered.Get() {
-								return colProviderCardHoverBg
-							}
-							return colProviderCardBg
-						}),
-						s.BorderWidth(1),
-						s.BorderColor(func() s.Color {
-							if isSel.Get() {
-								return s.Transparent
-							}
-							if isHovered.Get() {
-								return colBorderStrong
-							}
-							return colBorder
-						}),
-						s.Shadow(func() s.BoxShadow {
-							if !isSel.Get() && isHovered.Get() {
-								return s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: colProviderCardHoverShd}
-							}
-							return s.BoxShadow{}
-						}),
-						s.Pressed(s.Scale(0.98)),
-						myui.Animate(trTactile),
-					)
+			const cols = 3
+			for rowStart := 0; rowStart < len(mail.AllPresets); rowStart += cols {
+				rowEnd := min(rowStart+cols, len(mail.AllPresets))
+				rowPresets := mail.AllPresets[rowStart:rowEnd]
+				rowTypes := make([]mail.ProviderType, len(rowPresets))
+				for i, rp := range rowPresets {
+					rowTypes[i] = rp.Type
 				}
+				myui.Row().Style(
+					s.Width(s.Fill),
+					s.Gap(10),
+					s.ZIndex(func() int {
+						cur := m.addProviderType.Get()
+						for _, pt := range rowTypes {
+							if cur == pt {
+								return 2
+							}
+						}
+						return 0
+					}),
+				).Children(func() {
+					for _, preset := range rowPresets {
+						p := preset
+						cardTitle, cardSub := providerCardMeta(p.Type, p.ShortLabel)
+						isSel := myui.NewMemo(func() bool {
+							return m.addProviderType.Get() == p.Type
+						})
+						isHovered := myui.NewSignal(false)
 
-				myui.Box().Style(cardSt).OnHover(func(h bool) {
-					isHovered.Set(h)
-				}).OnClick(func() {
-					m.SelectAddProvider(p.Type)
-				}).Children(func() {
-					// 简约风选中态高对比悬浮底壳：通过 Magic Move 物理弹簧在卡片间丝滑滑移
-					if !smartisan {
-						myui.Show(isSel, func() {
-							myui.Box().Style(
-								s.Position(s.Absolute),
-								s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-								s.Radius(12),
-								s.Background(colProviderCardSelBg),
-								s.BorderWidth(1.5),
-								s.BorderColor(colProviderCardSelBorder),
-								s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 14, Color: colProviderCardSelShd}),
-								myui.Animate(trAddTab),
+						var cardSt s.Attr
+						if smartisan {
+							cardSt = s.Of(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.Height(62),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									if isSel.Get() {
+										return smProvSel
+									}
+									return smProvIdle
+								}),
 							)
+						} else {
+							cardSt = s.Of(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.Height(62),
+								s.Radius(12),
+								s.Cursor(s.CursorPointer),
+								s.Background(func() s.Color {
+									if isSel.Get() {
+										return s.Transparent
+									}
+									if isHovered.Get() {
+										return colProviderCardHoverBg
+									}
+									return colProviderCardBg
+								}),
+								s.BorderWidth(1),
+								s.BorderColor(func() s.Color {
+									if isSel.Get() {
+										return s.Transparent
+									}
+									if isHovered.Get() {
+										return colBorderStrong
+									}
+									return colBorder
+								}),
+								s.Shadow(func() s.BoxShadow {
+									if !isSel.Get() && isHovered.Get() {
+										return s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: colProviderCardHoverShd}
+									}
+									return s.BoxShadow{}
+								}),
+								s.Pressed(s.Scale(0.98)),
+								myui.Animate(trTactile),
+							)
+						}
+
+						myui.Box().Style(
+							cardSt,
+							s.ZIndex(func() int {
+								if isSel.Get() {
+									return 2
+								}
+								return 0
+							}),
+						).OnHover(func(h bool) {
+							isHovered.Set(h)
+						}).OnClick(func() {
+							m.SelectAddProvider(p.Type)
+						}).Children(func() {
+							// 简约风选中态高对比悬浮底壳：通过 Magic Move 物理弹簧在卡片间丝滑滑移
+							if !smartisan {
+								myui.Show(isSel, func() {
+									myui.Box().Style(
+										s.Position(s.Absolute),
+										s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+										s.Radius(12),
+										s.Background(colProviderCardSelBg),
+										s.BorderWidth(1.5),
+										s.BorderColor(colProviderCardSelBorder),
+										s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 14, Color: colProviderCardSelShd}),
+										myui.Animate(trAddTab),
+									)
+								})
+							}
+
+							// 右上角精致选中对勾徽章
+							myui.Show(isSel, func() {
+								if smartisan {
+									myui.Row().Style(
+										s.Position(s.Absolute),
+										s.Top(7), s.Right(7),
+										s.Width(16), s.Height(16), s.Radius(99),
+										centerBoth,
+										s.Background(smAccent),
+										s.Shadow(
+											s.BoxShadow{X: 0, Y: 0.8, Blur: 0, Color: s.RGBA(255, 255, 255, 0.35), Inset: true},
+											s.BoxShadow{X: 0, Y: 1, Blur: 4, Color: smSwLedGlow},
+										),
+										s.Enter(s.Opacity(0), s.Scale(0.65)),
+										myui.Animate(trTactile),
+									).Children(func() {
+										myui.Icon(icoCheck).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Hex("#FFFFFF")))
+									})
+								} else {
+									myui.Row().Style(
+										s.Position(s.Absolute),
+										s.Top(7), s.Right(7),
+										s.Width(16), s.Height(16), s.Radius(8),
+										centerBoth,
+										s.Background(colArcControlOn),
+										s.Enter(s.Opacity(0), s.Scale(0.65)),
+										myui.Animate(trTactile),
+									).Children(func() {
+										myui.Icon(icoCheck).Style(s.Width(9.5), s.Height(9.5), s.TextColor(colArcControlGlyph))
+									})
+								}
+							})
+
+							// 横向紧凑排版：品牌 Logo 瓷片底座 + 品牌名 + 域名/协议副标
+							myui.Row().Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+								s.Padding(0, 12),
+								s.Align(s.Center),
+								s.Gap(10),
+							).Children(func() {
+								renderProviderTile(p.Type, 34, isSel)
+
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									myui.Text(cardTitle).Style(
+										s.FontSize(12.5),
+										s.SingleLine(true),
+										s.FontWeight(func() s.Weight {
+											if isSel.Get() {
+												return s.Semibold
+											}
+											return s.Medium
+										}),
+										s.TextColor(func() s.Color {
+											if isSel.Get() {
+												if smartisan {
+													return smAccent
+												}
+												return colTextPrimary
+											}
+											if smartisan {
+												return smTextSec
+											}
+											return colTextSecondary
+										}),
+									)
+									myui.Text(cardSub).Style(
+										s.FontSize(10.5),
+										s.SingleLine(true),
+										s.TextColor(uiTextMutedCol()),
+									)
+								})
+							})
 						})
 					}
-
-					// 右上角精致选中对勾徽章
-					myui.Show(isSel, func() {
-						if smartisan {
-							myui.Row().Style(
-								s.Position(s.Absolute),
-								s.Top(8), s.Right(8),
-								s.Width(17), s.Height(17), s.Radius(99),
-								centerBoth,
-								s.Background(smAccent),
-								s.Shadow(
-									s.BoxShadow{X: 0, Y: 0.8, Blur: 0, Color: s.RGBA(255, 255, 255, 0.35), Inset: true},
-									s.BoxShadow{X: 0, Y: 1, Blur: 4, Color: smSwLedGlow},
-								),
-								s.Enter(s.Opacity(0), s.Scale(0.65)),
-								myui.Animate(trTactile),
-							).Children(func() {
-								myui.Icon(icoCheck).Style(s.Width(10), s.Height(10), s.TextColor(s.Hex("#FFFFFF")))
-							})
-						} else {
-							myui.Row().Style(
-								s.Position(s.Absolute),
-								s.Top(8), s.Right(8),
-								s.Width(16), s.Height(16), s.Radius(8),
-								centerBoth,
-								s.Background(colArcControlOn),
-								s.Enter(s.Opacity(0), s.Scale(0.65)),
-								myui.Animate(trTactile),
-							).Children(func() {
-								myui.Icon(icoCheck).Style(s.Width(9.5), s.Height(9.5), s.TextColor(colArcControlGlyph))
-							})
-						}
-					})
-
-					// 居中纵向排版：统一品牌 Logo 瓷片底座 + 品牌名 + 域名/协议副标
-					myui.Column().Style(
-						s.Width(s.Fill),
-						s.Height(s.Fill),
-						s.Padding(12, 10, 10, 10),
-						centerBoth,
-						s.Gap(7),
-					).Children(func() {
-						renderProviderTile(p.Type, 36, isSel)
-
-						myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
-							myui.Text(cardTitle).Style(
-								s.FontSize(12.5),
-								s.SingleLine(true),
-								s.FontWeight(func() s.Weight {
-									if isSel.Get() {
-										return s.Semibold
-									}
-									return s.Medium
-								}),
-								s.TextColor(func() s.Color {
-									if isSel.Get() {
-										if smartisan {
-											return smAccent
-										}
-										return colTextPrimary
-									}
-									if smartisan {
-										return smTextSec
-									}
-									return colTextSecondary
-								}),
-							)
-							myui.Text(cardSub).Style(
-								s.FontSize(10.5),
-								s.SingleLine(true),
-								s.TextColor(uiTextMutedCol()),
-							)
-						})
-					})
 				})
 			}
 		})
@@ -2274,6 +2323,165 @@ func renderAddAccountPane(m *MailModel) {
 		myui.DynamicOn(m.addProviderType.Get, func(pt mail.ProviderType) {
 			preset := mail.PresetByType(pt)
 			renderAddProviderForm(m, preset)
+		})
+	})
+}
+
+// renderAddOAuthProviderForm 渲染 Outlook / Microsoft 365 的浏览器 OAuth2（PKCE）添加向导。
+func renderAddOAuthProviderForm(m *MailModel, preset mail.ProviderPreset) {
+	smartisan := isSmartisanUI()
+	helpLabel := preset.HelpLabel
+	if helpLabel == "" {
+		helpLabel = "打开注册页"
+	}
+
+	myui.Column().Style(
+		s.Width(s.Fill),
+		s.Gap(13),
+		s.Enter(s.Opacity(0), s.Y(4)),
+		myui.Animate(trReaderEnter),
+	).Children(func() {
+		// 顶部说明卡片 + Entra 后台快捷入口
+		myui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(12, 14),
+			smCardAttr(smartisan, 11),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(12),
+		).Children(func() {
+			myui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(12)).Children(func() {
+				renderProviderTileStatic(preset.Type, 34, true)
+				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					myui.Text(preset.Title).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(uiTextPrimaryCol()))
+					myui.Text(preset.AuthHint).Style(s.FontSize(12), s.LineHeight(1.45), s.TextColor(uiTextMutedCol()))
+				})
+			})
+			if preset.HelpURL != "" {
+				helpURL := preset.HelpURL
+				myui.Row().Style(
+					secondaryBtnAttr(), s.Height(30), s.Padding(0, 12), s.NoShrink(true),
+					centerBoth, s.Gap(5), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					go func() { _ = mygo.Shell.OpenExternal(helpURL) }()
+				}).Children(func() {
+					myui.Icon(icoExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(uiTextSecondaryCol()))
+					myui.Text(helpLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()))
+				})
+			}
+		})
+
+		// Microsoft Client ID 输入框 + 折叠式 4 步免费注册指引
+		myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				myui.Text("Microsoft Client ID（一次填写，本地加密复用）").Style(s.FontSize(12), s.TextColor(uiTextSecondaryCol()))
+				myui.Row().Style(
+					s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(6),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(colSubtleBg)),
+				).OnClick(func() {
+					m.oauthGuideOpen.Set(!m.oauthGuideOpen.Peek())
+				}).Children(func() {
+					myui.Text(func() string {
+						if m.oauthGuideOpen.Get() {
+							return "收起指引"
+						}
+						return "如何获取（免费 4 步）"
+					}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(uiAccentCol()))
+				})
+			})
+
+			inp := myui.TextInputBase(m.oauthClientID).Placeholder("粘贴 Entra 应用程序（客户端）ID，例如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+			if smartisan {
+				inp.Style(
+					s.Width(s.Fill), s.Height(35), s.Padding(0, 10),
+					smInputAttr(true, 8),
+					s.FontSize(13), s.TextColor(smText),
+				)
+			} else {
+				inp.Style(
+					s.Width(s.Fill), s.Height(35), s.Padding(0, 10), s.Radius(8),
+					s.Background(colMetaCardBg), s.BorderWidth(1), s.BorderColor(colBorder),
+					s.FontSize(13), s.TextColor(colTextPrimary),
+				)
+			}
+
+			myui.Show(m.oauthGuideOpen, func() {
+				myui.Column().Style(
+					s.Width(s.Fill), s.Padding(11, 13), s.Gap(5),
+					smCardAttr(smartisan, 9),
+				).Children(func() {
+					myui.Text("1. 打开 Entra 注册页 → 新注册，受支持账户类型选「任何组织目录和个人 Microsoft 账户」。").Style(s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(uiTextSecondaryCol()))
+					myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						myui.Text("2. 重定向 URI 平台选「公共客户端/本机（移动和桌面应用程序）」，地址填 http://localhost。").Style(s.Grow(1), s.MinWidth(0), s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(uiTextSecondaryCol()))
+						myui.Row().Style(
+							secondaryBtnAttr(), s.Height(24), s.Padding(0, 8), s.Radius(6), s.NoShrink(true),
+							centerBoth, s.Gap(4), s.Cursor(s.CursorPointer),
+						).OnClick(func() {
+							m.CopyMicrosoftRedirectURI()
+						}).Children(func() {
+							myui.Icon(icoCopy).Style(s.Width(11), s.Height(11), s.TextColor(uiTextSecondaryCol()))
+							myui.Text("复制地址").Style(s.FontSize(11), s.TextColor(uiTextPrimaryCol()))
+						})
+					})
+					myui.Text("3. 进入「身份验证」开启「允许公共客户端流」（无需创建 Client Secret）。").Style(s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(uiTextSecondaryCol()))
+					myui.Text("4. 进入「API 权限」添加委托权限 openid、profile、email、offline_access、IMAP.AccessAsUser.All、SMTP.Send，复制概述页的应用程序（客户端）ID 粘贴到上方即可。").Style(s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(uiTextSecondaryCol()))
+				})
+			})
+		})
+
+		myui.Row().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			renderLabeledInput("邮箱名称", "例如：Outlook / 公司 M365", m.imapLabel, false)
+			renderLabeledInput("发件人名称（可选）", "留空自动读取微软账号名称", m.imapDisplayName, false)
+		})
+
+		// 可折叠高级参数（提示邮箱、自定义租户、自定义 IMAP/SMTP 主机）
+		myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			myui.Row().Style(
+				s.Align(s.Center), s.Gap(5), s.Padding(2, 0),
+				s.Cursor(s.CursorPointer),
+			).OnClick(func() {
+				m.imapAdvancedOpen.Set(!m.imapAdvancedOpen.Peek())
+			}).Children(func() {
+				myui.Icon(func() *myui.SVG {
+					if m.imapAdvancedOpen.Get() {
+						return icoChevronDown
+					}
+					return icoChevronRt
+				}).Style(s.Width(13), s.Height(13), s.TextColor(uiTextMutedCol()))
+				myui.Text("高级选项（自定义租户、预设账号提示与服务器参数）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(uiTextSecondaryCol()))
+			})
+
+			myui.Show(m.imapAdvancedOpen, func() {
+				myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					myui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+						renderLabeledInput("登录提示邮箱（可选）", "name@outlook.com（留空由浏览器选择）", m.imapEmail, false)
+						renderFixedWidthInput("租户（默认 common）", 160, m.oauthTenantID)
+					})
+					renderAccountServers(m, false)
+				})
+			})
+		})
+
+		renderAccountStatusBanner(m)
+
+		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+			renderArcActionButton(ArcActionButtonSpec{
+				State:        m.imapAddState,
+				Variant:      ArcBtnPrimary,
+				Height:       36,
+				PaddingX:     20,
+				FontSize:     13,
+				IconSize:     13.5,
+				IdleIcon:     icoExternalLink,
+				IdleLabel:    "使用微软账号登录",
+				PendingLabel: "等待浏览器授权…",
+				SuccessLabel: "登录成功",
+				ErrorLabel:   "登录失败",
+				OnClick: func() {
+					m.StartMicrosoftOAuthLogin()
+				},
+			})
 		})
 	})
 }
@@ -2908,8 +3116,8 @@ func renderSettingsRow(title, desc string, control func()) {
 	})
 }
 
-func renderSettingsToggle(checked *myui.Signal[bool], onChange func(bool)) {
-	renderArcSwitch(checked, onChange)
+func renderSettingsToggle(checked *myui.Signal[bool], onChange func(bool), label ...string) {
+	renderArcSwitch(checked, onChange, label...)
 }
 
 func renderSettingsSegmentOption(label string, active func() bool, onClick func()) {
@@ -3022,6 +3230,23 @@ func renderSettingsGeneralTab(m *MailModel) {
 				renderSettingsSegmentTrack(func() {
 					renderSettingsSegmentOption("舒适", func() bool { return m.listDensity.Get() == "comfortable" }, func() { m.SetListDensity("comfortable") })
 					renderSettingsSegmentOption("紧凑", func() bool { return m.listDensity.Get() == "compact" }, func() { m.SetListDensity("compact") })
+				})
+			})
+			renderSettingsDivider()
+			renderSettingsRow("显示发件人头像", "关闭后可为邮件标题和摘要留出更多空间", func() {
+				renderSettingsToggle(m.showListAvatars, m.SetShowListAvatars, "显示发件人头像开关")
+			})
+			renderSettingsDivider()
+			renderSettingsRow("邮箱标识", "在邮件列表右侧标明所属邮箱，悬停图标可查看地址", func() {
+				renderSettingsSegmentTrack(func() {
+					renderSettingsSegmentOption("颜色标签", func() bool { return !m.listServiceIcons.Get() }, func() {
+						m.listServiceIcons.Set(false)
+						m.SavePrefs()
+					})
+					renderSettingsSegmentOption("服务图标", m.listServiceIcons.Get, func() {
+						m.listServiceIcons.Set(true)
+						m.SavePrefs()
+					})
 				})
 			})
 		})
@@ -3644,14 +3869,20 @@ func renderSettingsNotificationsTab(m *MailModel) {
 func renderSettingsAITab(m *MailModel) {
 	smartisan := isSmartisanUI()
 	myui.Column().Style(s.Width(s.Fill), s.Padding(22, 24), s.Gap(16)).Children(func() {
-		// 顶部双标签切换栏：将「模型供应商」配置与「通用设置」彻底隔离
+		// 顶部三标签切换栏：将「模型供应商」「通用设置」与「本地 CLI」清晰隔离
 		myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 			renderSettingsSegmentTrack(func() {
-				renderSettingsSegmentOption("模型供应商", func() bool { return m.aiSettingsSubTab.Get() != "general" }, func() {
+				renderSettingsSegmentOption("模型供应商", func() bool {
+					tab := m.aiSettingsSubTab.Get()
+					return tab != "general" && tab != "cli"
+				}, func() {
 					m.aiSettingsSubTab.Set("provider")
 				})
 				renderSettingsSegmentOption("通用设置", func() bool { return m.aiSettingsSubTab.Get() == "general" }, func() {
 					m.aiSettingsSubTab.Set("general")
+				})
+				renderSettingsSegmentOption("本地 CLI", func() bool { return m.aiSettingsSubTab.Get() == "cli" }, func() {
+					m.aiSettingsSubTab.Set("cli")
 				})
 			})
 
@@ -3685,11 +3916,14 @@ func renderSettingsAITab(m *MailModel) {
 		})
 
 		myui.DynamicOn(m.aiSettingsSubTab.Get, func(subTab string) {
-			if subTab == "general" {
+			switch subTab {
+			case "general":
 				renderSettingsAIGeneralPane(m)
-				return
+			case "cli":
+				renderSettingsAICLIPane(m)
+			default:
+				renderSettingsAIProviderPane(m)
 			}
-			renderSettingsAIProviderPane(m)
 		})
 	})
 }
@@ -4419,6 +4653,113 @@ func renderSettingsAIGeneralPane(m *MailModel) {
 	})
 }
 
+func renderSettingsAICLIPane(m *MailModel) {
+	smartisan := isSmartisanUI()
+	isEnabled := myui.NewMemo(func() bool {
+		return store.NormalizeCLIAccessMode(m.cliAccessMode.Get()) != store.CLIAccessOff
+	})
+	hasErr := myui.NewMemo(func() bool {
+		return strings.TrimSpace(m.cliStatusErr.Get()) != ""
+	})
+
+	myui.Column().Style(
+		s.Width(s.Fill), s.Gap(16),
+		s.Enter(s.Opacity(0), s.Y(4)),
+		myui.Animate(trReaderEnter),
+	).Children(func() {
+		// 1. 权限档位控制卡片（默认关闭，开启建链、关闭删链）
+		renderSettingsCard(func() {
+			renderSettingsRow("本地 CLI 访问权限", "默认彻底关闭；仅开启后监听 127.0.0.1 随机端口并创建 plume 命令软链，关闭时自动移除软链", func() {
+				renderSettingsSegmentTrack(func() {
+					renderSettingsSegmentOption("关闭", func() bool {
+						return store.NormalizeCLIAccessMode(m.cliAccessMode.Get()) == store.CLIAccessOff
+					}, func() {
+						m.SetCLIAccessMode(store.CLIAccessOff)
+					})
+					renderSettingsSegmentOption("仅读取与同步", func() bool {
+						return store.NormalizeCLIAccessMode(m.cliAccessMode.Get()) == store.CLIAccessReadOnly
+					}, func() {
+						m.SetCLIAccessMode(store.CLIAccessReadOnly)
+					})
+					renderSettingsSegmentOption("允许整理与建规则", func() bool {
+						return store.NormalizeCLIAccessMode(m.cliAccessMode.Get()) == store.CLIAccessOrganize
+					}, func() {
+						m.SetCLIAccessMode(store.CLIAccessOrganize)
+					})
+				})
+			})
+			renderSettingsDivider()
+			myui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 14, 0), s.Gap(8)).Children(func() {
+				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					if smartisan {
+						myui.Show(isEnabled, func() {
+							renderStatusLed(colAccentGreen, 7, true)
+						}, func() {
+							renderStatusLed(smTextMuted, 7, false)
+						})
+					} else {
+						myui.Box().Style(
+							s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true),
+							s.Background(func() s.Color {
+								if isEnabled.Get() {
+									return colAccentGreen
+								}
+								return colTextMuted
+							}),
+						)
+					}
+					myui.Text(m.cliStatusText).Style(
+						s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.LineHeight(1.45),
+						s.TextColor(func() s.Color {
+							if isEnabled.Get() {
+								return uiTextPrimaryCol()
+							}
+							return uiTextMutedCol()
+						}),
+					)
+				})
+
+				myui.Show(hasErr, func() {
+					myui.Text(m.cliStatusErr).Style(
+						s.Width(s.Fill), s.FontSize(12), s.LineHeight(1.45), s.TextColor(colAccentRed),
+					)
+				})
+			})
+		})
+
+		// 2. 能力边界与快速示例卡片
+		renderSettingsCard(func() {
+			myui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 14, 0), s.Gap(10)).Children(func() {
+				myui.Text("安全边界与常用命令（专为本地 AI 整理邮件设计）").Style(
+					s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(uiTextPrimaryCol()),
+				)
+				myui.Text("• 仅读取与同步：开放 status / accounts / folders / sync（含 --all 全量同步）/ list / search / show / rules list，不含邮箱密码或 OAuth 令牌。").Style(
+					s.FontSize(12), s.LineHeight(1.5), s.TextColor(uiTextSecondaryCol()),
+				)
+				myui.Text("• 允许整理与建规则：额外开放 folder create|rename / move / archive / mark / trash / restore / rules add|toggle|apply|delete，批量动作均支持 --dry-run 预演。").Style(
+					s.FontSize(12), s.LineHeight(1.5), s.TextColor(uiTextSecondaryCol()),
+				)
+				myui.Text("• 永不开放高危动作：CLI 严禁发送邮件、读写草稿、永久删除邮件或增删账号。").Style(
+					s.FontSize(12), s.LineHeight(1.5), s.TextColor(uiTextMutedCol()),
+				)
+				myui.Row().Style(
+					s.Width(s.Fill), s.Padding(10, 12), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+					s.Background(uiSubtleBg()), s.BorderWidth(1), s.BorderColor(uiBorderCol()),
+				).Children(func() {
+					myui.Text("plume sync --all --json && plume list --folder INBOX --limit 100 --json").Style(
+						s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(uiTextPrimaryCol()),
+					)
+					myui.Row().Style(s.Of(secondaryBtnAttr(), s.Height(26), s.Padding(0, 10), centerBoth)).OnClick(func() {
+						m.CopyToClipboard("plume sync --all --json && plume list --folder INBOX --limit 100 --json", "CLI 示例命令")
+					}).Children(func() {
+						myui.Text("复制命令").Style(s.FontSize(11.5), s.TextColor(uiTextSecondaryCol()))
+					})
+				})
+			})
+		})
+	})
+}
+
 // renderSettingsStorageTab 存储与空间清理中心：本地缓存/日志清理 + 远端大文件/附件/全部邮件/按时间段深度清理。
 func renderSettingsStorageTab(m *MailModel) {
 	smartisan := isSmartisanUI()
@@ -4453,7 +4794,7 @@ func renderSettingsStorageTab(m *MailModel) {
 	myui.Column().Style(s.Width(s.Fill), s.Padding(22, 24), s.Gap(16)).Children(func() {
 		// 1. 本地磁盘占用概览与一键清理
 		renderSettingsCard(func() {
-			renderSettingsRow("本地邮件缓存", "离线加速阅读缓存，清理后不删除远端邮件，可随时重新同步", func() {
+			renderSettingsRow("本地邮件缓存", "清理离线邮件和预览文件，保留本地草稿及其附件", func() {
 				myui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					myui.Text(func() string {
 						st := m.storageStats.Get()

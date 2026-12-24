@@ -47,10 +47,10 @@ type AccountConfig struct {
 	Provider      ProviderType `json:"provider"`
 	Email         string       `json:"email"`
 	DisplayName   string       `json:"displayName"`
-	Label         string       `json:"label"`     // 简短分组标签，如 "Gmail" / "QQ" / "163" / "iCloud" / "工作"
-	ColorHex      string       `json:"colorHex"`  // 账号标识色，如 "#2563EB"
+	Label         string       `json:"label"`                // 简短分组标签，如 "Gmail" / "QQ" / "163" / "iCloud" / "工作"
+	ColorHex      string       `json:"colorHex"`             // 账号标识色，如 "#2563EB"
 	IconPreset    ProviderType `json:"iconPreset,omitempty"` // 自定义 IMAP 账号的预设品牌图标（gmail/outlook/qq 等）
-	IsDefault     bool         `json:"isDefault"` // 是否默认发件账号
+	IsDefault     bool         `json:"isDefault"`            // 是否默认发件账号
 	IMAPHost      string       `json:"imapHost,omitempty"`
 	IMAPPort      int          `json:"imapPort,omitempty"`
 	IMAPTLS       string       `json:"imapTls,omitempty"` // "tls" | "starttls" | "none"
@@ -59,14 +59,14 @@ type AccountConfig struct {
 	SMTPTLS       string       `json:"smtpTls,omitempty"`          // "tls" | "starttls" | "none"
 	SMTPModeSet   bool         `json:"smtpModeExplicit,omitempty"` // 区分旧版按 587 端口推断的模式
 	Username      string       `json:"username,omitempty"`
-	AuthMethod    AuthMethod   `json:"authMethod,omitempty"` // 为空时按凭据与服务商推断
+	AuthMethod    AuthMethod   `json:"authMethod,omitempty"`    // 为空时按凭据与服务商推断
 	RequireIMAPID bool         `json:"requireImapId,omitempty"` // 163 等邮箱需发送 RFC 2971 ID
 	CreatedAt     time.Time    `json:"createdAt"`
 	LastSyncAt    time.Time    `json:"lastSyncAt,omitempty"`
 	LastError     string       `json:"lastError,omitempty"`
 }
 
-// AccountSecrets 保存账号对应的敏感凭据（存于系统钥匙串）。
+// AccountSecrets 保存账号对应的敏感凭据（存于本地加密保险箱 vault.enc）。
 type AccountSecrets struct {
 	// 授权码或 IMAP/SMTP 密码
 	Password string `json:"password,omitempty"`
@@ -78,6 +78,12 @@ type AccountSecrets struct {
 	ClientID     string    `json:"clientId,omitempty"`
 	ClientSecret string    `json:"clientSecret,omitempty"`
 	OAuthTenant  string    `json:"oauthTenant,omitempty"` // 微软 authority 租户段：common / consumers 等
+	TenantID     string    `json:"tenantId,omitempty"`
+}
+
+// IsOAuthAccount 判断该账号是否使用 OAuth2（XOAUTH2）认证。
+func IsOAuthAccount(cfg AccountConfig, sec AccountSecrets) bool {
+	return UsesOAuthAuth(cfg, sec)
 }
 
 // Folder 表示单个邮箱账号下的文件夹或 Gmail 标签。
@@ -95,7 +101,7 @@ type Folder struct {
 
 // Attachment 描述一封邮件中的附件。
 type Attachment struct {
-	ID          string `json:"id"` // Gmail attachmentId 或 IMAP part 索引
+	ID          string `json:"id"`                  // Gmail attachmentId 或 IMAP part 索引
 	Section     string `json:"section,omitempty"`   // IMAP BODYSTRUCTURE MIME section 路径（如 "2"、"2.1"），用于按需单 part 拉取
 	LocalPath   string `json:"localPath,omitempty"` // 本地草稿保存的原始附件文件路径，供「继续编辑草稿」无损恢复
 	Filename    string `json:"filename"`
@@ -118,41 +124,41 @@ type HeroCard struct {
 
 // Message 表示单封邮件完整数据模型。
 type Message struct {
-	ID              string       `json:"id"`        // 全局唯一键：<accountID>:<remoteID>
-	RemoteID        string       `json:"remoteId"`  // Gmail Message ID 或 IMAP UID 字符串
-	ThreadID        string       `json:"threadId"`  // 会话 ID
-	MessageID       string       `json:"messageId"` // RFC 2822 Message-ID
-	InReplyTo       string       `json:"inReplyTo,omitempty"`  // RFC 5322 In-Reply-To 父邮件标识
-	References      []string     `json:"references,omitempty"` // RFC 5322 References 祖先引用链
+	ID              string       `json:"id"`                     // 全局唯一键：<accountID>:<remoteID>
+	RemoteID        string       `json:"remoteId"`               // Gmail Message ID 或 IMAP UID 字符串
+	ThreadID        string       `json:"threadId"`               // 会话 ID
+	MessageID       string       `json:"messageId"`              // RFC 2822 Message-ID
+	InReplyTo       string       `json:"inReplyTo,omitempty"`    // RFC 5322 In-Reply-To 父邮件标识
+	References      []string     `json:"references,omitempty"`   // RFC 5322 References 祖先引用链
 	SnoozedUntil    time.Time    `json:"snoozedUntil,omitempty"` // 本地「稍后提醒」到期时间（未到期时暂隐于收件箱）
 	AccountID       string       `json:"accountId"`
 	AccountLabel    string       `json:"accountLabel"`
 	AccountColorHex string       `json:"accountColorHex"`
 	Provider        ProviderType `json:"provider"`
 
-	FromName    string       `json:"fromName"`
-	FromEmail   string       `json:"fromEmail"`
-	To          []string     `json:"to"`
-	Cc          []string     `json:"cc,omitempty"`
+	FromName       string       `json:"fromName"`
+	FromEmail      string       `json:"fromEmail"`
+	To             []string     `json:"to"`
+	Cc             []string     `json:"cc,omitempty"`
 	Subject        string       `json:"subject"`
 	Snippet        string       `json:"snippet"`
 	BodyText       string       `json:"bodyText,omitempty"`
-	BodyTextRef    string       `json:"bodyTextRef,omitempty"`    // SQLite message_bodies 外置纯文本引用标识（sqlite-txt:<id>#<bytes>），阅读时按需懒加载
-	BodyTextBytes  int          `json:"bodyTextBytes,omitempty"`  // 外置纯文本的原始字节数，供存储统计精确估算
+	BodyTextRef    string       `json:"bodyTextRef,omitempty"`   // SQLite message_bodies 外置纯文本引用标识（sqlite-txt:<id>#<bytes>），阅读时按需懒加载
+	BodyTextBytes  int          `json:"bodyTextBytes,omitempty"` // 外置纯文本的原始字节数，供存储统计精确估算
 	BodyHTML       string       `json:"bodyHtml,omitempty"`
 	BodyHTMLRef    string       `json:"bodyHtmlRef,omitempty"`    // SQLite message_bodies 外置引用标识（sqlite:<id>#<bytes>），阅读时按需懒加载
 	BodyHTMLBytes  int          `json:"bodyHtmlBytes,omitempty"`  // 外置 HTML 的原始字节数，供存储统计精确估算
 	BodyTruncated  bool         `json:"bodyTruncated,omitempty"`  // 列表同步时被 512 KiB 部分抓取截断，阅读时需按需补拉完整正文
 	BodyFullLoaded bool         `json:"bodyFullLoaded,omitempty"` // 已完整拉取过远端正文，后续同步保留完整正文不回退截断
 	Date           time.Time    `json:"date"`
-	Unread      bool         `json:"unread"`
-	Starred     bool         `json:"starred"`
-	Archived    bool         `json:"archived"`
-	Deleted     bool         `json:"deleted"`
-	FolderRole  FolderRole   `json:"folderRole"`
-	FolderIDs   []string     `json:"folderIds,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
-	HasAttach   bool         `json:"hasAttach"`
+	Unread         bool         `json:"unread"`
+	Starred        bool         `json:"starred"`
+	Archived       bool         `json:"archived"`
+	Deleted        bool         `json:"deleted"`
+	FolderRole     FolderRole   `json:"folderRole"`
+	FolderIDs      []string     `json:"folderIds,omitempty"`
+	Attachments    []Attachment `json:"attachments,omitempty"`
+	HasAttach      bool         `json:"hasAttach"`
 
 	AvatarText      string    `json:"avatarText"`
 	AvatarColorHex  string    `json:"avatarColorHex"`
@@ -211,10 +217,124 @@ func (m Message) NeedsFullBody() bool {
 		m.BodyTextBytes >= 420*1024 || len(m.BodyText) >= 420*1024
 }
 
+// SearchField 限定本地与云端邮件搜索匹配的字段范围。
+type SearchField string
+
+const (
+	SearchFieldAll        SearchField = ""           // 全部字段（发件人、收件人、抄送、主题、正文、附件名等）
+	SearchFieldFrom       SearchField = "from"       // 仅发件人（姓名与邮箱地址）
+	SearchFieldTo         SearchField = "to"         // 仅收件人（To 与 Cc）
+	SearchFieldSubject    SearchField = "subject"    // 仅邮件主题
+	SearchFieldBody       SearchField = "body"       // 仅正文与摘要
+	SearchFieldAttachment SearchField = "attachment" // 仅附件文件名
+)
+
+// NormalizeSearchField 归一化非法搜索字段为 SearchFieldAll。
+func NormalizeSearchField(f SearchField) SearchField {
+	switch SearchField(strings.ToLower(strings.TrimSpace(string(f)))) {
+	case SearchFieldFrom:
+		return SearchFieldFrom
+	case SearchFieldTo:
+		return SearchFieldTo
+	case SearchFieldSubject:
+		return SearchFieldSubject
+	case SearchFieldBody:
+		return SearchFieldBody
+	case SearchFieldAttachment:
+		return SearchFieldAttachment
+	default:
+		return SearchFieldAll
+	}
+}
+
+// MessageMatchesSearchField 按指定字段判断邮件是否匹配关键词（可选附带联系人邮箱反查出的补充检索词）。
+func MessageMatchesSearchField(e Message, query string, field SearchField, altQueries ...string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return true
+	}
+	f := NormalizeSearchField(field)
+
+	alts := make([]string, 0, len(altQueries))
+	for _, a := range altQueries {
+		if al := strings.ToLower(strings.TrimSpace(a)); al != "" && al != q {
+			alts = append(alts, al)
+		}
+	}
+	matchAnyAddr := func(s string) bool {
+		sl := strings.ToLower(s)
+		if strings.Contains(sl, q) {
+			return true
+		}
+		for _, al := range alts {
+			if strings.Contains(sl, al) {
+				return true
+			}
+		}
+		return false
+	}
+
+	switch f {
+	case SearchFieldFrom:
+		return strings.Contains(strings.ToLower(e.FromName), q) || matchAnyAddr(e.FromEmail)
+	case SearchFieldTo:
+		for _, addr := range e.To {
+			if matchAnyAddr(addr) {
+				return true
+			}
+		}
+		for _, addr := range e.Cc {
+			if matchAnyAddr(addr) {
+				return true
+			}
+		}
+		return false
+	case SearchFieldSubject:
+		return strings.Contains(strings.ToLower(e.Subject), q)
+	case SearchFieldBody:
+		return strings.Contains(strings.ToLower(e.Snippet), q) ||
+			strings.Contains(strings.ToLower(e.BodyText), q)
+	case SearchFieldAttachment:
+		for _, att := range e.Attachments {
+			if strings.Contains(strings.ToLower(att.Filename), q) {
+				return true
+			}
+		}
+		return false
+	default:
+		if strings.Contains(strings.ToLower(e.FromName), q) ||
+			matchAnyAddr(e.FromEmail) ||
+			strings.Contains(strings.ToLower(e.Subject), q) ||
+			strings.Contains(strings.ToLower(e.Snippet), q) ||
+			strings.Contains(strings.ToLower(e.AccountLabel), q) ||
+			strings.Contains(strings.ToLower(e.BodyText), q) {
+			return true
+		}
+		for _, addr := range e.To {
+			if matchAnyAddr(addr) {
+				return true
+			}
+		}
+		for _, addr := range e.Cc {
+			if matchAnyAddr(addr) {
+				return true
+			}
+		}
+		for _, att := range e.Attachments {
+			if strings.Contains(strings.ToLower(att.Filename), q) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // SyncOptions 控制同步范围与分页。
 type SyncOptions struct {
-	FolderID          string                // 为空则默认同步主视图（INBOX + 最近重要邮件）
-	Query             string                // 可选远端搜索关键字
+	FolderID             string                // 为空则默认同步主视图（INBOX + 最近重要邮件）
+	Query                string                // 可选远端搜索关键字
+	SearchField          SearchField           // 远端搜索限定字段（空表示全部）
+	AltQueries           []string              // 可选补充 ASCII 检索词（如由中文联系人姓名反查出的邮箱地址）
 	MaxResults           int                   // 单次最大拉取封数（默认 50）
 	PageToken            string                // 分页游标
 	BeforeSeq            uint32                // 兼容字段：按序号翻页上界（优先使用 BeforeUID 避免 EXPUNGE 漂移）
@@ -230,7 +350,7 @@ type SyncOptions struct {
 type SyncResult struct {
 	Folders       []Folder  `json:"folders"`
 	Messages      []Message `json:"messages"`
-	UpdatedOlder  []Message `json:"updatedOlder,omitempty"`  // 本次同步顺带校验更新状态的窗口外历史未读邮件（不改动分页游标）
+	UpdatedOlder  []Message `json:"updatedOlder,omitempty"` // 本次同步顺带校验更新状态的窗口外历史未读邮件（不改动分页游标）
 	NextPageToken string    `json:"nextPageToken,omitempty"`
 	SyncedAt      time.Time `json:"syncedAt"`
 	TotalMessages uint32    `json:"totalMessages,omitempty"` // 远端文件夹总邮件数

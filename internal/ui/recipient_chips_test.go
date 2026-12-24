@@ -102,8 +102,8 @@ func TestDuplicateRecipientChipsAndSuggestionAfterChip(t *testing.T) {
 	tt.Advance(150 * time.Millisecond)
 
 	count := 0
-	for _, node := range tt.Access().Nodes {
-		if node.Label == "删除 alice@example.com" || node.Label == "删除 Alice Zhang" {
+	for _, node := range tt.AccessAll() {
+		if node.Name == "删除 alice@example.com" || node.Name == "删除 Alice Zhang" {
 			count++
 		}
 	}

@@ -66,6 +66,27 @@ const (
 	UIStyleSmartisan = "smartisan"
 )
 
+const (
+	// CLIAccessOff 默认彻底关闭本地 CLI 控制接口与命令行软链。
+	CLIAccessOff = "off"
+	// CLIAccessReadOnly 仅允许读取、检索与同步邮件（禁止任何移动、删除或改规则操作）。
+	CLIAccessReadOnly = "readonly"
+	// CLIAccessOrganize 允许读取、同步以及邮件整理与自动规则管理（不含发信、草稿与永久删除）。
+	CLIAccessOrganize = "organize"
+)
+
+// NormalizeCLIAccessMode 规范化本地 CLI 权限档位，未知或空值一律安全回退为关闭。
+func NormalizeCLIAccessMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case CLIAccessReadOnly:
+		return CLIAccessReadOnly
+	case CLIAccessOrganize:
+		return CLIAccessOrganize
+	default:
+		return CLIAccessOff
+	}
+}
+
 // NormalizeUIStyle 规范化界面风格配置值，未配置或无效值均默认回退为原版经典简约风格。
 func NormalizeUIStyle(style string) string {
 	switch strings.ToLower(strings.TrimSpace(style)) {
@@ -86,6 +107,7 @@ type AIProviderConfig struct {
 type Prefs struct {
 	ThemeMode           string                      `json:"themeMode"`         // "light" | "dark" | "system"
 	UIStyle             string                      `json:"uiStyle,omitempty"` // "smartisan" | "classic"
+	SidebarCollapsed    bool                        `json:"sidebarCollapsed,omitempty"`
 	SidebarWidth        float32                     `json:"sidebarWidth,omitempty"`
 	ListWidth           float32                     `json:"listWidth,omitempty"`
 	AggregatedSenders   map[string]bool             `json:"aggregatedSenders,omitempty"`
@@ -94,6 +116,8 @@ type Prefs struct {
 	PreferPlainText     bool                        `json:"preferPlainText,omitempty"`
 	DemoDismissed       bool                        `json:"demoDismissed,omitempty"`
 	ListDensity         string                      `json:"listDensity,omitempty"` // "comfortable" | "compact"
+	HideListAvatars     bool                        `json:"hideListAvatars,omitempty"`
+	ListServiceIcons    bool                        `json:"listServiceIcons,omitempty"`
 	GroupByThread       bool                        `json:"groupByThread"`
 	MarkReadOnOpen      bool                        `json:"markReadOnOpen"`
 	BlockRemoteImages   bool                        `json:"blockRemoteImages"`
@@ -127,6 +151,8 @@ type Prefs struct {
 	ProxyAddress        string                      `json:"proxyAddress,omitempty"`        // 规范化后的代理地址（不含密码）
 	ProxyUsername       string                      `json:"proxyUsername,omitempty"`       // 可选代理用户名
 	ProxyBypassDomestic *bool                       `json:"proxyBypassDomestic,omitempty"` // nil 时默认 true，保持旧配置兼容
+	CLIAccessMode       string                      `json:"cliAccessMode,omitempty"`       // "off"（默认）| "readonly" | "organize"
+	CLILinkPath         string                      `json:"cliLinkPath,omitempty"`         // 记录 Plume 自动创建的命令行软链/包装脚本路径，关闭时精确移除
 }
 
 // BoolPtr 返回布尔值指针，便于可选布尔配置项的向后兼容持久化。
@@ -150,6 +176,12 @@ type OAuthClientFile struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 	} `json:"installed,omitempty"`
+}
+
+// MicrosoftOAuthClientFile 保存本地复用的 Microsoft Entra ID 公开客户端配置（走 PKCE，不含 Client Secret）。
+type MicrosoftOAuthClientFile struct {
+	ClientID string `json:"client_id,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // Store 负责管理应用配置目录、独立缓存目录、日志目录、配置原子写入和本地加密凭据保险箱。
@@ -253,6 +285,9 @@ func (s *Store) LogPath() string { return filepath.Join(s.logsDir, "plume.log") 
 // MailDBPath 返回本地 SQLite 邮件缓存数据库文件路径。
 func (s *Store) MailDBPath() string { return filepath.Join(s.cacheDir, "mail.db") }
 
+// ControlRuntimePath 返回本地 CLI 控制服务运行时发现文件路径（plume.run.json，0600 权限）。
+func (s *Store) ControlRuntimePath() string { return filepath.Join(s.rootDir, "plume.run.json") }
+
 // PartsDir 返回内嵌图片 256 桶原始二进制缓存目录。
 func (s *Store) PartsDir() string { return filepath.Join(s.cacheDir, "parts") }
 
@@ -260,10 +295,27 @@ func (s *Store) PartsDir() string { return filepath.Join(s.cacheDir, "parts") }
 func (s *Store) AttachmentsDir() string { return filepath.Join(s.cacheDir, "attachments") }
 
 // ClearAttachmentsDir 删除本地附件预览下载缓存目录。
-func (s *Store) ClearAttachmentsDir() error {
+func (s *Store) ClearAttachmentsDir() error { return s.ClearAttachmentsExcept(nil) }
+
+// ClearAttachmentsExcept 仅删除未被草稿引用的缓存文件，不跟随符号链接。
+func (s *Store) ClearAttachmentsExcept(keep map[string]bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return os.RemoveAll(s.AttachmentsDir())
+	if len(keep) == 0 {
+		return os.RemoveAll(s.AttachmentsDir())
+	}
+	return filepath.WalkDir(s.AttachmentsDir(), func(path string, d os.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || keep[path] {
+			return nil
+		}
+		return os.Remove(path)
+	})
 }
 
 // LoadJSON 从数据目录相对路径读取 JSON；文件不存在返回 os.ErrNotExist。
@@ -350,7 +402,7 @@ func (s *Store) LoadPrefs() Prefs {
 	p := Prefs{
 		ThemeMode:           "system",
 		UIStyle:             UIStyleClassic,
-		SidebarWidth:        236,
+		SidebarWidth:        252,
 		ListWidth:           364,
 		AggregatedSenders:   map[string]bool{},
 		AutoSyncMinutes:     3,
@@ -376,6 +428,7 @@ func (s *Store) LoadPrefs() Prefs {
 		NotifySound:         true,
 		ProxyMode:           netcfg.ModeSystem,
 		ProxyBypassDomestic: BoolPtr(true),
+		CLIAccessMode:       CLIAccessOff,
 	}
 	_ = s.LoadJSON("prefs.json", &p)
 	if p.ThemeMode != "light" && p.ThemeMode != "dark" && p.ThemeMode != "system" {
@@ -385,8 +438,9 @@ func (s *Store) LoadPrefs() Prefs {
 	if p.AggregatedSenders == nil {
 		p.AggregatedSenders = map[string]bool{}
 	}
-	if p.SidebarWidth < 196 || p.SidebarWidth > 320 {
-		p.SidebarWidth = 236
+	// 兼容早期版本自动持久化的旧默认值（236px），平滑升级至新的默认宽度避免顶栏按钮局促
+	if p.SidebarWidth == 236 || p.SidebarWidth < 196 || p.SidebarWidth > 320 {
+		p.SidebarWidth = 252
 	}
 	if p.ListWidth < 300 || p.ListWidth > 500 {
 		p.ListWidth = 364
@@ -424,6 +478,8 @@ func (s *Store) LoadPrefs() Prefs {
 	if p.ProxyBypassDomestic == nil {
 		p.ProxyBypassDomestic = BoolPtr(true)
 	}
+	p.CLIAccessMode = NormalizeCLIAccessMode(p.CLIAccessMode)
+	p.CLILinkPath = strings.TrimSpace(p.CLILinkPath)
 	return p
 }
 
@@ -432,6 +488,8 @@ func (s *Store) SavePrefs(p Prefs) error {
 	p.ProxyMode = netcfg.NormalizeMode(p.ProxyMode)
 	p.ProxyAddress = netcfg.StripAddressCredentials(p.ProxyAddress)
 	p.ProxyUsername = strings.TrimSpace(p.ProxyUsername)
+	p.CLIAccessMode = NormalizeCLIAccessMode(p.CLIAccessMode)
+	p.CLILinkPath = strings.TrimSpace(p.CLILinkPath)
 	if p.ProxyBypassDomestic == nil {
 		p.ProxyBypassDomestic = BoolPtr(true)
 	}
@@ -781,6 +839,60 @@ func (s *Store) SaveGoogleOAuthClient(clientID, clientSecret string) error {
 		return err
 	}
 	return s.SetSecret("google-oauth-client", payload)
+}
+
+// LoadMicrosoftOAuthClient 按优先级加载 Microsoft Entra ID 公开客户端配置：
+// 1. 环境变量 PLUME_OUTLOOK_CLIENT_ID / PLUME_OUTLOOK_TENANT
+// 2. 本地加密保险箱保存的配置（microsoft-oauth-client）
+// 3. 数据目录 oauth-microsoft.json
+func (s *Store) LoadMicrosoftOAuthClient() (clientID, tenantID string) {
+	envID := strings.TrimSpace(os.Getenv("PLUME_OUTLOOK_CLIENT_ID"))
+	envTenant := strings.TrimSpace(os.Getenv("PLUME_OUTLOOK_TENANT"))
+	if envID != "" {
+		return envID, envTenant
+	}
+	if raw, err := s.GetSecret("microsoft-oauth-client"); err == nil && len(raw) > 0 {
+		var f MicrosoftOAuthClientFile
+		if json.Unmarshal(raw, &f) == nil {
+			cid := strings.TrimSpace(f.ClientID)
+			tid := strings.TrimSpace(f.TenantID)
+			if envTenant != "" {
+				tid = envTenant
+			}
+			if cid != "" || tid != "" {
+				return cid, tid
+			}
+		}
+	}
+	var f MicrosoftOAuthClientFile
+	if err := s.LoadJSON("oauth-microsoft.json", &f); err == nil {
+		cid := strings.TrimSpace(f.ClientID)
+		tid := strings.TrimSpace(f.TenantID)
+		if envTenant != "" {
+			tid = envTenant
+		}
+		if cid != "" || tid != "" {
+			return cid, tid
+		}
+	}
+	return "", envTenant
+}
+
+// SaveMicrosoftOAuthClient 将用户填写的 Microsoft Client ID 与可选租户安全加密保存到 vault.enc 供后续复用。
+func (s *Store) SaveMicrosoftOAuthClient(clientID, tenantID string) error {
+	cid := strings.TrimSpace(clientID)
+	tid := strings.TrimSpace(tenantID)
+	if cid == "" && tid == "" {
+		return s.DeleteSecret("microsoft-oauth-client")
+	}
+	payload, err := json.Marshal(MicrosoftOAuthClientFile{
+		ClientID: cid,
+		TenantID: tid,
+	})
+	if err != nil {
+		return err
+	}
+	return s.SetSecret("microsoft-oauth-client", payload)
 }
 
 func extractOAuthClient(f OAuthClientFile) (string, string) {

@@ -211,6 +211,8 @@ func TestGenerateDemoScreenshots(t *testing.T) {
 		})
 
 		tt := myui.NewTester(BuildAppView(m), 1320, 880)
+		// 与下文手绘的 macOS 26 红绿灯右缘（72 + 6.75 ≈ 79pt）保持同源，走真实 c.TitleBar() 布局路径
+		tt.SetTitleBar(myui.TitleBar{Height: 51, Left: 79, Bottom: 32, ControlsLeft: 18})
 		tt.SetScale(2)
 		tt.SetDark(dark)
 		tt.Advance(500 * time.Millisecond)
@@ -282,6 +284,15 @@ func TestGenerateDemoScreenshots(t *testing.T) {
 	mSmSet.settingsTab.Set("general")
 	mSmSet.settingsOpen.Set(true)
 	saveShot(ttSmSet, "plume-smartisan-settings.png", false)
+
+	// 10. 本地 CLI（AI 自动化整理邮件）分级权限设置页（脱敏演示状态，不启动真实监听端口）
+	mCLI, ttCLI := newShowcaseModel(false)
+	mCLI.cliAccessMode.Set(store.CLIAccessOrganize)
+	mCLI.cliStatusText.Set("已开启（允许整理与建规则）· 监听 127.0.0.1:54321 · 命令入口：/usr/local/bin/plume")
+	mCLI.settingsTab.Set("ai")
+	mCLI.aiSettingsSubTab.Set("cli")
+	mCLI.settingsOpen.Set(true)
+	saveShot(ttCLI, "plume-cli-settings.png", false)
 }
 
 // frameAsMacOSWindow 为离屏窗口内容套上 macOS 原生连续曲率（Squircle）大圆角、
@@ -484,18 +495,19 @@ func frameAsMacOSWindow(src *image.RGBA, dark bool, scale float64) *image.RGBA {
 		}
 	}
 
-	// 4. 在左上角安全区绘制 macOS 原生红绿灯（与 18pt 连续曲率大圆角同心协调）
+	// 4. 在左上角安全区绘制 macOS 原生红绿灯（按 macOS 26 TitleBarHiddenInset 实测尺寸与间距对齐）
 	lights := []struct {
 		cxPt   float64
 		fill   color.RGBA
 		stroke color.RGBA
 	}{
-		{cxPt: 22, fill: color.RGBA{0xFF, 0x5F, 0x57, 0xFF}, stroke: color.RGBA{0xE0, 0x44, 0x3E, 0xFF}},
-		{cxPt: 42, fill: color.RGBA{0xFE, 0xBC, 0x2E, 0xFF}, stroke: color.RGBA{0xD8, 0x9E, 0x24, 0xFF}},
-		{cxPt: 62, fill: color.RGBA{0x28, 0xC8, 0x40, 0xFF}, stroke: color.RGBA{0x1A, 0xAB, 0x29, 0xFF}},
+		{cxPt: 25.0, fill: color.RGBA{0xFF, 0x5F, 0x57, 0xFF}, stroke: color.RGBA{0xE0, 0x44, 0x3E, 0xFF}},
+		{cxPt: 48.5, fill: color.RGBA{0xFE, 0xBC, 0x2E, 0xFF}, stroke: color.RGBA{0xD8, 0x9E, 0x24, 0xFF}},
+		{cxPt: 72.0, fill: color.RGBA{0x28, 0xC8, 0x40, 0xFF}, stroke: color.RGBA{0x1A, 0xAB, 0x29, 0xFF}},
 	}
-	cy := ry + 29.0*scale
-	btnR := 6.0 * scale
+	// 垂直中心 25.5pt 与真实 macOS TitleBarHiddenInset 红绿灯及三栏顶栏中线保持一致
+	cy := ry + 25.5*scale
+	btnR := 6.75 * scale
 
 	for _, l := range lights {
 		cx := rx + l.cxPt*scale

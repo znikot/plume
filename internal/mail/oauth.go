@@ -8,15 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"net"
 	"net/http"
-	"net/smtp"
 	"net/url"
+	"os"
 	"strings"
-	"time"
 
-	"github.com/emersion/go-sasl"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -58,7 +55,7 @@ func oauthEndpoint(provider ProviderType, msTenant string) (oauth2.Endpoint, err
 		return google.Endpoint, nil
 	case ProviderOutlook:
 		tenant := normalizeMicrosoftOAuthTenant(msTenant)
-		base := "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0"
+		base := strings.TrimRight(microsoftOAuthBaseURL, "/") + "/" + tenant + "/oauth2/v2.0"
 		return oauth2.Endpoint{
 			AuthURL:  base + "/authorize",
 			TokenURL: base + "/token",
@@ -189,7 +186,7 @@ func RunOAuthLogin(ctx context.Context, provider ProviderType, client OAuthClien
 	case code = <-codeCh:
 	}
 
-	tok, err := conf.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	tok, err := conf.Exchange(oauthTokenContext(ctx), code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return AccountSecrets{}, fmt.Errorf("兑换访问令牌失败: %w", err)
 	}
@@ -241,7 +238,11 @@ func RefreshOAuthToken(ctx context.Context, provider ProviderType, sec AccountSe
 	if strings.TrimSpace(sec.RefreshToken) == "" {
 		return AccountSecrets{}, errors.New("OAuth 刷新令牌缺失，请重新登录")
 	}
-	endpoint, err := oauthEndpoint(provider, sec.OAuthTenant)
+	tenant := sec.OAuthTenant
+	if strings.TrimSpace(tenant) == "" {
+		tenant = sec.TenantID
+	}
+	endpoint, err := oauthEndpoint(provider, tenant)
 	if err != nil {
 		return AccountSecrets{}, err
 	}
@@ -250,7 +251,7 @@ func RefreshOAuthToken(ctx context.Context, provider ProviderType, sec AccountSe
 		ClientSecret: strings.TrimSpace(sec.ClientSecret),
 		Endpoint:     endpoint,
 	}
-	src := conf.TokenSource(ctx, &oauth2.Token{
+	src := conf.TokenSource(oauthTokenContext(ctx), &oauth2.Token{
 		AccessToken:  sec.AccessToken,
 		RefreshToken: sec.RefreshToken,
 		Expiry:       sec.TokenExpiry,
@@ -270,62 +271,12 @@ func RefreshOAuthToken(ctx context.Context, provider ProviderType, sec AccountSe
 	return out, nil
 }
 
-func ensureFreshAccessToken(ctx context.Context, provider ProviderType, sec *AccountSecrets) (string, error) {
-	if strings.TrimSpace(sec.AccessToken) != "" && time.Until(sec.TokenExpiry) > 90*time.Second {
-		return sec.AccessToken, nil
+// oauthTokenContext 让 OAuth 令牌请求走项目代理配置。
+func oauthTokenContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	refreshed, err := RefreshOAuthToken(ctx, provider, *sec)
-	if err != nil {
-		return "", err
-	}
-	*sec = refreshed
-	return sec.AccessToken, nil
-}
-
-// xoauth2SASLClient 实现 Gmail / Outlook 的 IMAP XOAUTH2 机制。
-type xoauth2SASLClient struct {
-	username string
-	token    string
-}
-
-func newXOAUTH2Client(username, accessToken string) sasl.Client {
-	return &xoauth2SASLClient{username: username, token: accessToken}
-}
-
-func xoauth2InitialResponse(username, accessToken string) []byte {
-	payload := "user=" + username + "\x01auth=Bearer " + accessToken + "\x01\x01"
-	return []byte(payload)
-}
-
-func (c *xoauth2SASLClient) Start() (mech string, ir []byte, err error) {
-	if strings.TrimSpace(c.username) == "" || strings.TrimSpace(c.token) == "" {
-		return "", nil, errors.New("XOAUTH2: 缺少用户名或访问令牌")
-	}
-	resp := xoauth2InitialResponse(c.username, c.token)
-	return "XOAUTH2", resp, nil
-}
-
-func (c *xoauth2SASLClient) Next(_ []byte) ([]byte, error) {
-	return nil, errors.New("XOAUTH2: 意外的服务器质询")
-}
-
-// smtpXOAUTH2 供 net/smtp 使用的 XOAUTH2 认证。
-type smtpXOAUTH2 struct {
-	host, user, token string
-}
-
-func (a smtpXOAUTH2) Start(server *smtp.ServerInfo) (string, []byte, error) {
-	if server.Name != a.host {
-		return "", nil, errors.New("SMTP 服务器主机不匹配")
-	}
-	return "XOAUTH2", xoauth2InitialResponse(a.user, a.token), nil
-}
-
-func (smtpXOAUTH2) Next(_ []byte, more bool) ([]byte, error) {
-	if more {
-		return nil, errors.New("SMTP XOAUTH2 认证响应异常")
-	}
-	return nil, nil
+	return context.WithValue(ctx, oauth2.HTTPClient, newOAuthHTTPClient())
 }
 
 func generatePKCEVerifier() (string, error) {

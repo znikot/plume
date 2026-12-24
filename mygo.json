@@ -2,7 +2,7 @@
   "name": "Plume",
   "slug": "plume",
   "identifier": "com.kevinxc.plume",
-  "version": "0.1.19",
+  "version": "0.2.0",
   "icon": "resources/icon.png",
   "resourcesExclude": [
     "icon.png",
@@ -27,6 +27,6 @@
   "updates": {
     "github": "KevinXC5/plume",
     "publicKey": "Z6ODlXqt/0vntZQqlSi1HA99W6fIUU3LhpjkhHCZxMc=",
-    "deltas": 3
+    "deltas": 2
   }
 }

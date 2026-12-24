@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -82,13 +83,14 @@ type pendingMoveOp struct {
 	expiresAt time.Time
 }
 
-// FolderPageState 记录单个账号某文件夹的远端邮件总数与历史分页游标状态。
+// FolderPageState 记录单个账号某文件夹的远端邮件总数、本地已加载封数与历史分页游标状态。
 type FolderPageState struct {
-	TotalMessages uint32
-	OldestSeq     uint32
-	OldestUID     uint32
-	HasMore       bool
-	LoadingMore   bool
+	TotalMessages  uint32
+	LoadedMessages int
+	OldestSeq      uint32
+	OldestUID      uint32
+	HasMore        bool
+	LoadingMore    bool
 }
 
 func clampSyncLimit(limit int) int {
@@ -106,21 +108,24 @@ func clampSyncLimit(limit int) int {
 
 // Engine 负责管理全部真实邮箱账号、本地 SQLite 秒开缓存、长连接复用池、常用文件夹预同步与 IMAP IDLE 实时推送。
 type Engine struct {
-	mu               sync.RWMutex
-	store            *store.Store
-	db               *MailDB
-	accounts         []AccountConfig
-	folders          map[string][]Folder
-	messages         map[string][]Message
-	providers        map[string]Provider
-	lastFolderSync    map[string]time.Time       // "accountID\x00folderID" -> 上次成功同步时间
-	folderUIDValidity map[string]uint32          // "accountID\x00folderID" -> IMAP UIDVALIDITY
-	inFlight          map[string]chan struct{}   // "accountID\x00folderID" -> 正在同步中去重与完成通知
-	fullBodyInFlight map[string]bool            // messageID -> 正在补拉完整正文去重
-	defaultSyncLimit int                        // 默认单次同步封数（10~500，默认 50）
-	folderPages      map[string]FolderPageState // "accountID\x00folderID" -> 远端历史分页状态
+	draftMu           sync.Mutex // 串行化本地附件引用写入与缓存清理
+	mu                sync.RWMutex
+	store             *store.Store
+	db                *MailDB
+	accounts          []AccountConfig
+	folders           map[string][]Folder
+	messages          map[string][]Message
+	providers         map[string]Provider
+	lastFolderSync    map[string]time.Time         // "accountID\x00folderID" -> 上次成功同步时间
+	folderUIDValidity map[string]uint32            // "accountID\x00folderID" -> IMAP UIDVALIDITY
+	inFlight          map[string]chan struct{}     // "accountID\x00folderID" -> 正在同步中去重与完成通知
+	fullBodyInFlight  map[string]bool              // messageID -> 正在补拉完整正文去重
+	defaultSyncLimit  int                          // 默认单次同步封数（10~500，默认 50）
+	folderPages       map[string]FolderPageState   // "accountID\x00folderID" -> 远端历史分页状态
 	pendingRead       map[string]pendingReadOp     // "accountID\x00remoteID" -> 待同步/刚同步的已读状态保护
 	pendingReadSeq    uint64                       // 已读状态操作单调递增序号，防止旧请求覆盖新操作
+	pendingDeletes    map[string]pendingDeleteOp   // "accountID\x00remoteID" -> 在途/刚完成的移至废纸篓或彻底删除保护
+	pendingDeleteSeq  uint64                       // 删除操作单调递增序号，防止旧回滚误清新操作
 	pendingMoves      map[string]pendingMoveOp     // "accountID\x00folderID\x00matchKey" -> 刚迁移邮件的异步索引保护
 	trashOrigins      map[string]TrashOriginRecord // "accountID\x00matchKey" -> 移入废纸篓前的原文件夹记录
 	rules             []AutoMoveRule               // 自动移动分类规则列表（持久化于 rules.json）
@@ -180,13 +185,24 @@ func minUIDInMessages(msgs []Message, targetBox string) uint32 {
 	return minUID
 }
 
-// removeFolderMessages 返回移除指定文件夹下旧代际邮件后的新切片（供 UIDVALIDITY 变更重置使用）。
+// 本地草稿的伪 UID 不属于任何 IMAP 代际，不能参与远端缺失对账。
+const localDraftPrefix = "Drafts\x00draft-"
+
+func (m Message) IsLocalDraft() bool {
+	return strings.HasPrefix(m.RemoteID, localDraftPrefix)
+}
+
+// removeFolderMessages 移除旧代际的远端邮件。
 func removeFolderMessages(existing []Message, targetBox string) []Message {
 	if len(existing) == 0 || targetBox == "" {
 		return existing
 	}
 	out := make([]Message, 0, len(existing))
 	for _, m := range existing {
+		if m.IsLocalDraft() {
+			out = append(out, m)
+			continue
+		}
 		box, _, err := splitRemoteID(m.RemoteID)
 		if err == nil && box == targetBox {
 			continue
@@ -223,6 +239,7 @@ func NewEngine(st *store.Store) (*Engine, error) {
 		defaultSyncLimit:  syncLimit,
 		folderPages:       map[string]FolderPageState{},
 		pendingRead:       map[string]pendingReadOp{},
+		pendingDeletes:    map[string]pendingDeleteOp{},
 		pendingMoves:      map[string]pendingMoveOp{},
 		trashOrigins:      map[string]TrashOriginRecord{},
 		pushWatchers:      map[string]pushWatcherEntry{},
@@ -255,7 +272,7 @@ func (e *Engine) DefaultSyncLimit() int {
 	return clampSyncLimit(n)
 }
 
-// FolderPage 返回指定账号文件夹当前的远端历史分页状态。
+// FolderPage 返回指定账号文件夹当前的远端历史分页状态与本地已加载封数。
 func (e *Engine) FolderPage(accountID, folderID string) FolderPageState {
 	targetBox := strings.TrimSpace(folderID)
 	if targetBox == "" {
@@ -264,7 +281,17 @@ func (e *Engine) FolderPage(accountID, folderID string) FolderPageState {
 	key := accountID + "\x00" + targetBox
 	e.mu.RLock()
 	st := e.folderPages[key]
+	loaded := 0
+	for _, msg := range e.messages[accountID] {
+		if msg.IsLocalDraft() {
+			continue
+		}
+		if slices.Contains(msg.FolderIDs, targetBox) {
+			loaded++
+		}
+	}
 	e.mu.RUnlock()
+	st.LoadedMessages = loaded
 	return st
 }
 
@@ -335,6 +362,9 @@ func (e *Engine) loadCaches() {
 			}
 			if acct.ColorHex != "" {
 				msgs[i].AccountColorHex = acct.ColorHex
+			}
+			if msgs[i].IsLocalDraft() {
+				continue
 			}
 			for _, fid := range msgs[i].FolderIDs {
 				localByFolder[fid]++
@@ -430,18 +460,14 @@ func (e *Engine) preserveExistingFullBodiesLocked(accountID string, incoming []M
 	if len(existing) == 0 || len(out) == 0 {
 		return out
 	}
-	richByID := make(map[string]Message)
-	for _, m := range existing {
-		if m.BodyFullLoaded || !m.SnoozedUntil.IsZero() || m.InReplyTo != "" || len(m.References) > 0 {
-			richByID[m.ID] = m
-		}
-	}
-	if len(richByID) == 0 {
-		return out
-	}
+	// 只为当前页建立索引，不复制整个账号的完整正文记录。
+	idx := make(map[string]int, len(out))
 	for i := range out {
-		if prev, ok := richByID[out[i].ID]; ok {
-			out[i] = preserveFullBody(prev, out[i])
+		idx[out[i].ID] = i
+	}
+	for i := range existing {
+		if j, ok := idx[existing[i].ID]; ok {
+			out[j] = preserveFullBody(existing[i], out[j])
 		}
 	}
 	return out
@@ -472,6 +498,24 @@ func (e *Engine) SearchLocalIDs(accountID, query string, limit int) ([]string, e
 		return nil, nil
 	}
 	return e.db.SearchLocalIDs(accountID, query, limit)
+}
+
+// LocalSearchHits 提供跨视图可复用的完整 ID 集合，不受分页 API 的条数限制。
+func (e *Engine) LocalSearchHits(ctx context.Context, query string) (map[string]bool, error) {
+	return e.LocalSearchHitsByField(ctx, query, SearchFieldAll)
+}
+
+// LocalSearchHitsByField 按指定搜索字段执行本地 SQLite 检索，返回完整命中 ID 集合。
+func (e *Engine) LocalSearchHitsByField(ctx context.Context, query string, field SearchField) (map[string]bool, error) {
+	hits := make(map[string]bool)
+	if e == nil || e.db == nil {
+		return hits, nil
+	}
+	err := e.db.visitLocalIDsByField(ctx, "", query, field, 0, func(id string) { hits[id] = true })
+	if err != nil {
+		return nil, err
+	}
+	return hits, nil
 }
 
 // LoadMessageHTML 返回单封邮件自包含的完整 HTML（含 data URI 内嵌图，适合导出或需要完整文本的场景）。
@@ -541,16 +585,32 @@ func (e *Engine) FoldersFor(accountID string) []Folder {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	src := e.folders[accountID]
-	out := make([]Folder, len(src))
-	copy(out, src)
+	out := make([]Folder, 0, len(src))
+	for _, f := range src {
+		if IsNonSelectableContainerMailbox(f.ID) {
+			continue
+		}
+		out = append(out, f)
+	}
+	e.applyPendingDeleteFolderDeltasLocked(accountID, out)
 	return out
 }
 
 func (e *Engine) AllMessages() []Message {
 	e.mu.RLock()
 	var out []Message
-	for _, list := range e.messages {
-		out = append(out, list...)
+	if len(e.pendingDeletes) == 0 {
+		for _, list := range e.messages {
+			out = append(out, list...)
+		}
+	} else {
+		for _, list := range e.messages {
+			for _, m := range list {
+				if projected, keep := e.projectMessageForPendingDeleteLocked(m); keep {
+					out = append(out, projected)
+				}
+			}
+		}
 	}
 	e.mu.RUnlock()
 	sort.SliceStable(out, func(i, j int) bool {
@@ -560,11 +620,26 @@ func (e *Engine) AllMessages() []Message {
 }
 
 func (e *Engine) newIMAPProvider(cfg AccountConfig, sec AccountSecrets) *IMAPProvider {
-	p := NewIMAPProvider(cfg, sec)
-	p.BindSecretStore(func(updated AccountSecrets) error {
-		return e.saveSecret(cfg.ID, updated)
-	})
-	return p
+	return e.newProviderForAccount(cfg, sec)
+}
+
+func (e *Engine) newProviderForAccount(cfg AccountConfig, sec AccountSecrets) *IMAPProvider {
+	prov := NewIMAPProvider(cfg, sec)
+	accountID := cfg.ID
+	if accountID != "" {
+		prov.SetSecretsUpdatedCallback(func(updated AccountSecrets) {
+			e.mu.RLock()
+			exists := e.accountExistsLocked(accountID)
+			e.mu.RUnlock()
+			if !exists {
+				return
+			}
+			if err := e.saveSecret(accountID, updated); err != nil {
+				log.Printf("[mail] 持久化账号 %s 刷新后的 OAuth 令牌失败: %v", accountID, err)
+			}
+		})
+	}
+	return prov
 }
 
 // OAuthClientForProvider 加载指定服务商的 OAuth 桌面客户端凭据。
@@ -632,6 +707,7 @@ func (e *Engine) AddOAuthAccount(ctx context.Context, cfg AccountConfig, sec Acc
 		prov.Close()
 		return AccountConfig{}, err
 	}
+	sec = prov.secretsSnapshot()
 
 	e.mu.Lock()
 	if len(e.accounts) == 0 {
@@ -716,6 +792,7 @@ func (e *Engine) RenewAccountOAuth(ctx context.Context, accountID string, sec Ac
 		prov.Close()
 		return err
 	}
+	sec = prov.secretsSnapshot()
 
 	e.mu.Lock()
 	if err := e.saveSecret(accountID, sec); err != nil {
@@ -813,6 +890,97 @@ func (e *Engine) AddIMAPAccount(ctx context.Context, cfg AccountConfig, password
 	return cfg, nil
 }
 
+// ReauthorizeOAuthAccount 为已有 OAuth2 账号替换新授权令牌并验证连通性（保留原账号 ID 与本地邮件缓存）。
+func (e *Engine) ReauthorizeOAuthAccount(ctx context.Context, accountID string, sec AccountSecrets, authEmail string) (AccountConfig, error) {
+	e.mu.RLock()
+	var prev AccountConfig
+	found := false
+	for _, a := range e.accounts {
+		if a.ID == accountID {
+			prev = a
+			found = true
+			break
+		}
+	}
+	e.mu.RUnlock()
+	if !found {
+		return AccountConfig{}, errors.New("账号不存在")
+	}
+	if trimmed := strings.TrimSpace(authEmail); trimmed != "" && !strings.EqualFold(trimmed, prev.Email) {
+		return AccountConfig{}, fmt.Errorf("浏览器登录的微软账号（%s）与当前账号（%s）不一致，请使用原邮箱账号重新授权", trimmed, prev.Email)
+	}
+	prov := e.newProviderForAccount(prev, sec)
+	if err := prov.TestConnection(ctx); err != nil {
+		prov.Close()
+		return AccountConfig{}, err
+	}
+	latestSec := prov.secretsSnapshot()
+
+	e.mu.Lock()
+	if !e.accountExistsLocked(accountID) {
+		e.mu.Unlock()
+		prov.Close()
+		return AccountConfig{}, errors.New("账号已被移除")
+	}
+	if err := e.saveSecret(accountID, latestSec); err != nil {
+		e.mu.Unlock()
+		prov.Close()
+		return AccountConfig{}, fmt.Errorf("保存新 OAuth 令牌失败: %w", err)
+	}
+	var oldProv Provider
+	if old, ok := e.providers[accountID]; ok {
+		oldProv = old
+	}
+	e.providers[accountID] = prov
+	e.mu.Unlock()
+
+	if oldProv != nil {
+		if c, cok := oldProv.(interface{ Close() }); cok {
+			c.Close()
+		}
+	}
+	e.ensureAccountWatcher(prev)
+	return prev, nil
+}
+
+// AccountOAuthMeta 返回账号的非敏感 OAuth 配置元数据，供 UI 展示授权状态（绝不返回任何令牌明文）。
+type AccountOAuthMeta struct {
+	IsOAuth         bool
+	HasRefreshToken bool
+	ClientID        string
+	TenantID        string
+	TokenExpiry     time.Time
+}
+
+// LoadAccountOAuthMeta 读取指定账号的非敏感 OAuth 状态元数据。
+func (e *Engine) LoadAccountOAuthMeta(accountID string) AccountOAuthMeta {
+	e.mu.RLock()
+	var acct AccountConfig
+	found := false
+	for _, a := range e.accounts {
+		if a.ID == accountID {
+			acct = a
+			found = true
+			break
+		}
+	}
+	e.mu.RUnlock()
+	if !found {
+		return AccountOAuthMeta{}
+	}
+	sec, err := e.loadSecret(accountID)
+	if err != nil {
+		return AccountOAuthMeta{IsOAuth: acct.Provider == ProviderOutlook}
+	}
+	return AccountOAuthMeta{
+		IsOAuth:         IsOAuthAccount(acct, sec),
+		HasRefreshToken: strings.TrimSpace(sec.RefreshToken) != "",
+		ClientID:        strings.TrimSpace(sec.ClientID),
+		TenantID:        strings.TrimSpace(sec.TenantID),
+		TokenExpiry:     sec.TokenExpiry,
+	}
+}
+
 // ReorderAccounts 将 fromID 账号拖动移动到 toID 账号所在位置，并持久化保存最新顺序。
 func (e *Engine) ReorderAccounts(fromID, toID string) error {
 	if fromID == "" || toID == "" || fromID == toID {
@@ -879,7 +1047,8 @@ func (e *Engine) UpdateAccount(ctx context.Context, cfg AccountConfig, newPasswo
 	if err != nil {
 		sec = AccountSecrets{}
 	}
-	passwordChanged := strings.TrimSpace(newPassword) != ""
+	isOAuth := IsOAuthAccount(cfg, sec)
+	passwordChanged := !isOAuth && strings.TrimSpace(newPassword) != ""
 	if passwordChanged {
 		sec.Password = strings.TrimSpace(newPassword)
 	}
@@ -890,6 +1059,9 @@ func (e *Engine) UpdateAccount(ctx context.Context, cfg AccountConfig, newPasswo
 		}
 	} else if strings.TrimSpace(sec.Password) == "" {
 		return AccountConfig{}, errors.New("请输入授权码或密码")
+	}
+	if isOAuth && strings.TrimSpace(sec.AccessToken) == "" && strings.TrimSpace(sec.RefreshToken) == "" {
+		return AccountConfig{}, ErrOAuthReauthRequired
 	}
 
 	connChanged := passwordChanged ||
@@ -978,7 +1150,7 @@ func (e *Engine) UpdateAccount(ctx context.Context, cfg AccountConfig, newPasswo
 	return cfg, nil
 }
 
-// TestAccountConnection 使用当前表单参数（未输入新密码则沿用原密码）测试账号连通性。
+// TestAccountConnection 使用当前表单参数（未输入新密码则沿用原密码/OAuth 令牌）测试账号连通性。
 func (e *Engine) TestAccountConnection(ctx context.Context, cfg AccountConfig, newPassword string) error {
 	ApplyPreset(&cfg)
 	pw := strings.TrimSpace(newPassword)
@@ -1058,6 +1230,11 @@ func (e *Engine) RemoveAccount(accountID string) error {
 	for k := range e.pendingRead {
 		if strings.HasPrefix(k, prefix) {
 			delete(e.pendingRead, k)
+		}
+	}
+	for k := range e.pendingDeletes {
+		if strings.HasPrefix(k, prefix) {
+			delete(e.pendingDeletes, k)
 		}
 	}
 	for k := range e.pendingMoves {
@@ -1186,14 +1363,19 @@ func (e *Engine) waitInFlight(ctx context.Context, flightKey string) error {
 // 绝不擦除其他已预同步文件夹或已翻页加载的历史邮件。
 // SearchAccount 对指定账号执行云端 IMAP 全文检索并安全合并结果进内存缓存：
 // - folderID 非空时仅检索该目录；
-// - folderID 为空时智能覆盖主要目录（Gmail 优先 [Gmail]/All Mail，其余邮箱覆盖收件箱 + 已发送 + 归档）。
+// - folderID 为空时智能覆盖主要目录（Gmail 优先 [Gmail]/All Mail，其余邮箱优先收件箱/已发送/归档并继续覆盖自定义文件夹）。
 func (e *Engine) SearchAccount(ctx context.Context, accountID, folderID, query string, maxResults int) ([]Message, error) {
-	return e.SearchAccountStream(ctx, accountID, folderID, query, maxResults, nil)
+	return e.SearchAccountStreamWithField(ctx, accountID, folderID, query, SearchFieldAll, maxResults, nil)
 }
 
 // SearchAccountStream 是 SearchAccount 的流式增量版本：每当远端任意目录拉回一批匹配邮件，
 // 立刻写入引擎缓存并通过 onBatch 回传给上层，无需苦等所有目录或所有账号全部扫完才上屏。
 func (e *Engine) SearchAccountStream(ctx context.Context, accountID, folderID, query string, maxResults int, onBatch func([]Message)) ([]Message, error) {
+	return e.SearchAccountStreamWithField(ctx, accountID, folderID, query, SearchFieldAll, maxResults, onBatch)
+}
+
+// SearchAccountStreamWithField 支持按指定字段（全部/发件人/收件人/主题/正文/附件）执行流式云端检索。
+func (e *Engine) SearchAccountStreamWithField(ctx context.Context, accountID, folderID, query string, field SearchField, maxResults int, onBatch func([]Message)) ([]Message, error) {
 	q := strings.TrimSpace(query)
 	if q == "" || accountID == "" {
 		return nil, nil
@@ -1201,10 +1383,11 @@ func (e *Engine) SearchAccountStream(ctx context.Context, accountID, folderID, q
 	if maxResults <= 0 {
 		maxResults = 30
 	}
+	f := NormalizeSearchField(field)
 
 	var targetFolders []string
-	if f := strings.TrimSpace(folderID); f != "" {
-		targetFolders = []string{f}
+	if dir := strings.TrimSpace(folderID); dir != "" {
+		targetFolders = []string{dir}
 	} else {
 		_, acct, err := e.providerFor(accountID)
 		if err != nil {
@@ -1213,6 +1396,8 @@ func (e *Engine) SearchAccountStream(ctx context.Context, accountID, folderID, q
 		folders := e.FoldersFor(accountID)
 		targetFolders = pickSearchFolders(acct.Provider, folders)
 	}
+
+	altQueries := e.resolveSearchAltQueries(accountID, q, f)
 
 	var (
 		all     []Message
@@ -1242,10 +1427,13 @@ func (e *Engine) SearchAccountStream(ctx context.Context, accountID, folderID, q
 		}
 		remain := maxResults - len(all)
 		res, err := e.SyncAccount(ctx, accountID, SyncOptions{
-			FolderID:   box,
-			Query:      q,
-			MaxResults: remain,
-			OnBatch:    emitUnique,
+			FolderID:    box,
+			Query:       q,
+			SearchField: f,
+			AltQueries:  altQueries,
+			MaxResults:  remain,
+			OnBatch:     emitUnique,
+			Priority:    true,
 		})
 		if err != nil {
 			lastErr = err
@@ -1279,43 +1467,144 @@ func (e *Engine) SearchAccountStream(ctx context.Context, accountID, folderID, q
 	return all, nil
 }
 
-// pickSearchFolders 为全局云端搜索选择覆盖最全且不重复拉取的目录集合。
+// resolveSearchAltQueries 当用户用中文等非 ASCII 姓名搜索邮件（全部/发件人/收件人）时，
+// 从本地已缓存邮件与联系人中反查对应的纯 ASCII 邮箱地址，供 IMAP 侧走高速单键 ASCII SEARCH。
+func (e *Engine) resolveSearchAltQueries(accountID, query string, field SearchField) []string {
+	q := strings.TrimSpace(query)
+	if q == "" || isASCIIString(q) {
+		return nil
+	}
+	switch NormalizeSearchField(field) {
+	case SearchFieldAll, SearchFieldFrom, SearchFieldTo:
+	default:
+		return nil
+	}
+	const maxAltQueries = 5
+	ql := strings.ToLower(q)
+	seen := make(map[string]bool)
+	var out []string
+	addEmail := func(raw string) {
+		if len(out) >= maxAltQueries {
+			return
+		}
+		_, em := ParseAddress(raw)
+		em = strings.ToLower(strings.TrimSpace(em))
+		if em == "" || !strings.Contains(em, "@") || !isASCIIString(em) || seen[em] {
+			return
+		}
+		seen[em] = true
+		out = append(out, em)
+	}
+
+	// 1. 优先查当前账号已缓存邮件中的显示名匹配
+	e.mu.RLock()
+	msgs := e.messages[accountID]
+	for i := range msgs {
+		m := &msgs[i]
+		if strings.Contains(strings.ToLower(m.FromName), ql) {
+			addEmail(m.FromEmail)
+		}
+		for _, addr := range m.To {
+			name, em := ParseAddress(addr)
+			if strings.Contains(strings.ToLower(name), ql) {
+				addEmail(em)
+			}
+		}
+		for _, addr := range m.Cc {
+			name, em := ParseAddress(addr)
+			if strings.Contains(strings.ToLower(name), ql) {
+				addEmail(em)
+			}
+		}
+		if len(out) >= maxAltQueries {
+			break
+		}
+	}
+	e.mu.RUnlock()
+
+	// 2. 补充通讯录中按姓名/昵称/备注匹配的联系人邮箱
+	if len(out) < maxAltQueries && e.db != nil {
+		if contacts, err := e.db.ListContacts(ContactFilter{Query: q}); err == nil {
+			for _, c := range contacts {
+				if strings.Contains(strings.ToLower(c.DisplayName), ql) || strings.Contains(strings.ToLower(c.Notes), ql) {
+					addEmail(c.Email)
+				}
+				if len(out) >= maxAltQueries {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// pickSearchFolders 为全局云端搜索选择覆盖最全且不重复拉取的目录集合：
+// - Gmail 的 [Gmail]/All Mail 已包含全部标签邮件，一次检索即可全覆盖；
+// - 其余邮局按「收件箱 → 已发送 → 归档 → 自定义文件夹」顺序排列，排除废纸篓、垃圾邮件、草稿箱、星标及不可选容器目录。
 func pickSearchFolders(provider ProviderType, folders []Folder) []string {
 	var inboxID, sentID, archiveID string
+	var customIDs []string
 	for _, f := range folders {
+		id := strings.TrimSpace(f.ID)
+		if id == "" {
+			continue
+		}
 		switch f.Role {
 		case RoleInbox:
 			if inboxID == "" {
-				inboxID = f.ID
+				inboxID = id
 			}
 		case RoleSent:
 			if sentID == "" {
-				sentID = f.ID
+				sentID = id
 			}
 		case RoleArchive:
 			if archiveID == "" {
-				archiveID = f.ID
+				archiveID = id
 			}
+		case RoleCustom:
+			// 跳过类似 [Gmail] / [Google Mail] 的只含子目录不可选容器节点
+			if IsNonSelectableContainerMailbox(id) {
+				continue
+			}
+			customIDs = append(customIDs, id)
 		}
 	}
 	if inboxID == "" {
 		inboxID = "INBOX"
 	}
-	// Gmail 的 [Gmail]/All Mail 已包含收件箱、已发送与归档全部邮件，一次 SEARCH 即可完整命中
+	// Gmail 的 [Gmail]/All Mail 已包含收件箱、已发送、归档及自定义标签全部邮件，一次 SEARCH 即可完整命中
 	if provider == ProviderGmail && archiveID != "" {
 		return []string{archiveID}
 	}
-	out := []string{inboxID}
-	if sentID != "" && !strings.EqualFold(sentID, inboxID) {
-		out = append(out, sentID)
+	seen := make(map[string]bool)
+	var out []string
+	appendUnique := func(id string) {
+		if id == "" {
+			return
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, id)
 	}
-	if archiveID != "" && !strings.EqualFold(archiveID, inboxID) && !strings.EqualFold(archiveID, sentID) {
-		out = append(out, archiveID)
+	appendUnique(inboxID)
+	appendUnique(sentID)
+	appendUnique(archiveID)
+	for _, id := range customIDs {
+		appendUnique(id)
 	}
 	return out
 }
 
 func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOptions) (*SyncResult, error) {
+	return e.syncAccount(ctx, accountID, opts, nil)
+}
+
+// 全量同步传入已完成的邮件 ID，分页时跳过刚刚处理的 UID，并将小批次合并到页末提交。
+func (e *Engine) syncAccount(ctx context.Context, accountID string, opts SyncOptions, seenIDs map[string]bool) (*SyncResult, error) {
 	targetBox := strings.TrimSpace(opts.FolderID)
 	if targetBox == "" {
 		targetBox = "INBOX"
@@ -1376,13 +1665,17 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		e.mu.RLock()
 		if existingMsgs := e.messages[accountID]; len(existingMsgs) > 0 {
 			cachedUIDs := make(map[uint32]Message)
-			for _, m := range existingMsgs {
+			for i := range existingMsgs {
+				m := &existingMsgs[i]
+				if seenIDs[m.ID] {
+					continue
+				}
 				if !slices.Contains(m.FolderIDs, targetBox) {
 					continue
 				}
 				box, uid, perr := splitRemoteID(m.RemoteID)
 				if perr == nil && uid > 0 && box == targetBox {
-					cachedUIDs[uint32(uid)] = m
+					cachedUIDs[uint32(uid)] = *m
 				}
 			}
 			if len(cachedUIDs) > 0 {
@@ -1398,6 +1691,8 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 				accountID, targetBox, syncOpts.CachedUIDValidity, newVal)
 		}
 	}
+	var partial []Message
+	var commitPartial func([]Message)
 	if syncOpts.Query == "" || userOnBatch != nil {
 		syncOpts.OnBatch = func(batch []Message) {
 			resolved := batch
@@ -1410,6 +1705,11 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 				// UIDVALIDITY 已变化时严禁复用旧 UID 的正文，防止新旧邮件正文张冠李戴
 				if !uidValidityReset.Load() {
 					resolved = e.preserveExistingFullBodiesLocked(accountID, batch)
+				}
+				resolved = e.filterPendingDeletesLocked(accountID, syncStartedAt, resolved)
+				if len(resolved) == 0 {
+					e.mu.Unlock()
+					return
 				}
 				e.applyPendingReadOverridesLocked(accountID, syncStartedAt, resolved, false)
 				newForContacts := e.filterNewMessagesLocked(accountID, resolved)
@@ -1426,13 +1726,34 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 					e.mu.Unlock()
 					return
 				}
+				resolved = e.filterPendingDeletesLocked(accountID, syncStartedAt, resolved)
+				if len(resolved) == 0 {
+					e.mu.Unlock()
+					return
+				}
 				e.applyPendingReadOverridesLocked(accountID, syncStartedAt, resolved, false)
 				e.messages[accountID] = mergeFolderMessages(e.messages[accountID], resolved)
 				e.bumpDataVersion()
 				e.mu.Unlock()
 			}
-			if userOnBatch != nil {
+			if seenIDs == nil && userOnBatch != nil {
 				userOnBatch(resolved)
+			}
+		}
+		if seenIDs != nil {
+			// 成功时只提交整页。中断时复用普通同步的增量写入，不能用半页结果覆盖整个目录。
+			commitPartial = syncOpts.OnBatch
+			syncOpts.OnBatch = func(batch []Message) {
+				if len(batch) == 0 {
+					return
+				}
+				if partial == nil {
+					partial = make([]Message, 0, fullFolderSyncPageSize)
+				}
+				partial = append(partial, batch...)
+				if userOnBatch != nil {
+					userOnBatch(batch)
+				}
 			}
 		}
 	}
@@ -1441,6 +1762,9 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		acct.Email, acct.Provider, targetBox, len([]rune(syncOpts.Query)), syncOpts.BeforeSeq, syncOpts.BeforeUID, syncOpts.MaxResults, len(syncOpts.CachedUIDs))
 	res, err := prov.Sync(ctx, syncOpts)
 	if err != nil {
+		if len(partial) > 0 && !uidValidityReset.Load() {
+			commitPartial(partial)
+		}
 		if errors.Is(err, context.Canceled) {
 			log.Printf("[mail] 同步账号 %s (%s) 已取消", acct.Email, targetBox)
 			return nil, err
@@ -1469,11 +1793,15 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 			resolvedRes = e.preserveExistingFullBodiesLocked(accountID, res.Messages)
 		}
 		if len(resolvedRes) > 0 {
+			resolvedRes = e.filterPendingDeletesLocked(accountID, syncStartedAt, resolvedRes)
+		}
+		if len(resolvedRes) > 0 {
 			mergeFolderUnreadDelta(folderUnreadDelta, e.applyPendingReadOverridesLocked(accountID, syncStartedAt, resolvedRes, false))
 		}
 		resolvedOlder := res.UpdatedOlder
 		if !uidChanged && len(resolvedOlder) > 0 {
 			resolvedOlder = e.preserveExistingFullBodiesLocked(accountID, res.UpdatedOlder)
+			resolvedOlder = e.filterPendingDeletesLocked(accountID, syncStartedAt, resolvedOlder)
 			mergeFolderUnreadDelta(folderUnreadDelta, e.applyPendingReadOverridesLocked(accountID, syncStartedAt, resolvedOlder, false))
 		}
 		var changedIdxs []int
@@ -1524,6 +1852,7 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		foldersToSave    []Folder
 		updateFolders    bool
 		updateSingleMeta bool
+		singleMetaUnread = -1
 		deleteIDs        []string
 	)
 	e.mu.Lock()
@@ -1532,6 +1861,8 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		return nil, context.Canceled
 	}
 	if syncOpts.Query == "" && (len(res.Messages) > 0 || len(res.UpdatedOlder) > 0) {
+		res.Messages = e.filterPendingDeletesLocked(accountID, syncStartedAt, res.Messages)
+		res.UpdatedOlder = e.filterPendingDeletesLocked(accountID, syncStartedAt, res.UpdatedOlder)
 		prunePending := !isHistoryPaging
 		if len(res.UpdatedOlder) > 0 && !uidChanged {
 			mergeFolderUnreadDelta(folderUnreadDelta, e.applyPendingReadOverridesLocked(accountID, syncStartedAt, res.UpdatedOlder, false))
@@ -1543,6 +1874,9 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		}
 	} else if syncOpts.Query == "" && !isHistoryPaging {
 		e.pruneCompletedPendingReadsLocked(accountID, syncStartedAt)
+	}
+	if syncOpts.Query == "" && !isHistoryPaging {
+		e.pruneExpiredPendingDeletesLocked(time.Now())
 	}
 	if syncOpts.Query == "" && res.UIDValidity > 0 {
 		e.folderUIDValidity[flightKey] = res.UIDValidity
@@ -1583,7 +1917,7 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		}
 		if isHistoryPaging {
 			// 历史翻页：增量合并旧邮件并前移游标（优先维护稳定 UID 游标）
-			e.messages[accountID] = mergeFolderMessages(e.messages[accountID], res.Messages)
+			e.messages[accountID] = mergeHistoryPage(e.messages[accountID], res.Messages)
 			if resOldestUID > 0 && (page.OldestUID == 0 || resOldestUID < page.OldestUID) {
 				page.OldestUID = resOldestUID
 			}
@@ -1591,9 +1925,9 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 				page.OldestSeq = res.OldestSeq
 			}
 			if !res.HasMore || (syncOpts.BeforeUID > 0 && (resOldestUID <= 1 || len(res.Messages) == 0)) || (syncOpts.BeforeUID == 0 && res.OldestSeq <= 1) {
-				if page.OldestSeq == 0 || res.OldestSeq == 1 {
-					page.OldestSeq = 1
-				}
+				// 无论是按序列号还是按 BeforeUID 翻页，确认已经触底后一律将 OldestSeq 归 1，
+				// 防止后续首屏常规同步在目录删信后因 res.OldestSeq < page.OldestSeq 把 HasMore 误翻回 true。
+				page.OldestSeq = 1
 				page.HasMore = false
 			} else {
 				page.HasMore = true
@@ -1612,10 +1946,34 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 					nextMsgs = applyOlderMessageFlagUpdates(nextMsgs, res.UpdatedOlder)
 				}
 				nextMsgs = e.reconcilePendingMovesLocked(accountID, targetBox, res.Messages, nextMsgs)
+				nextMsgs = e.preserveInFlightDeletedLocked(accountID, prevMsgs, nextMsgs)
 			}
 			e.messages[accountID] = nextMsgs
 			deleteIDs = diffRemovedMessageIDs(prevMsgs, nextMsgs)
 			e.lastFolderSync[flightKey] = res.SyncedAt
+			// 当本地已完整同步当前目录（无更早历史页，或远端明确为空）时，以最新本地状态校准该目录未读数，
+			// 避免服务器未返回全量 LIST-STATUS 或缓存滞后时残留过期的 Folder.Unread。
+			if !res.HasMore || (res.TotalMessages == 0 && len(res.Messages) == 0) {
+				exactUnread := countFolderUnreadInMessages(nextMsgs, targetBox)
+				if cur := e.folders[accountID]; len(cur) > 0 {
+					for i := range cur {
+						if strings.EqualFold(cur[i].ID, targetBox) {
+							if cur[i].Unread != exactUnread {
+								cp := append([]Folder(nil), cur...)
+								cp[i].Unread = exactUnread
+								e.folders[accountID] = cp
+								if updateFolders {
+									foldersToSave = append([]Folder(nil), cp...)
+								}
+							}
+							if updateSingleMeta {
+								singleMetaUnread = exactUnread
+							}
+							break
+						}
+					}
+				}
+			}
 			if res.TotalMessages == 0 || len(res.Messages) == 0 {
 				page.OldestSeq = res.OldestSeq
 				page.OldestUID = resOldestUID
@@ -1650,7 +2008,7 @@ func (e *Engine) SyncAccount(ctx context.Context, accountID string, opts SyncOpt
 		}
 	}
 	if e.db != nil && updateSingleMeta {
-		if err := e.db.UpdateFolderSyncState(accountID, targetBox, int(res.TotalMessages), res.UIDValidity, res.SyncedAt); err != nil {
+		if err := e.db.UpdateFolderSyncState(accountID, targetBox, int(res.TotalMessages), singleMetaUnread, res.UIDValidity, res.SyncedAt); err != nil {
 			log.Printf("[mail] 更新 SQLite 文件夹同步状态失败 (account=%s, folder=%s): %v", accountID, targetBox, err)
 		}
 	}
@@ -1709,13 +2067,54 @@ func (e *Engine) LoadOlderMessages(ctx context.Context, accountID, folderID stri
 	} else {
 		syncOpt.BeforeSeq = beforeSeq
 	}
-	res, syncErr := e.SyncAccount(ctx, accountID, syncOpt)
+	var (
+		res     *SyncResult
+		syncErr error
+	)
+	// 若当前目录正被定时同步或 IDLE 推送占用，先等待其在途同步结束再执行历史翻页，
+	// 避免 syncAccount 因 inFlight 去重直接返回 nil 造成按钮闪一下却没拉到数据。
+	for attempt := 0; attempt < 3; attempt++ {
+		if werr := e.waitInFlight(ctx, flightKey); werr != nil {
+			latest := e.FolderPage(accountID, targetBox)
+			return 0, latest.HasMore, werr
+		}
+		res, syncErr = e.SyncAccount(ctx, accountID, syncOpt)
+		if syncErr != nil || res != nil {
+			break
+		}
+	}
 	latest := e.FolderPage(accountID, targetBox)
 	if syncErr != nil {
 		return 0, latest.HasMore, syncErr
 	}
 	if res == nil {
 		return 0, latest.HasMore, nil
+	}
+	// 若重启后首次走 BeforeSeq 路径且整页均命中本地缓存，趁已建立的 OldestUID 立即用 BeforeUID 跳过已缓存段直达未缓存邮件
+	if beforeUID <= 1 && res.FetchedCount == 0 && latest.HasMore && latest.OldestUID > 1 {
+		syncOpt.BeforeSeq = 0
+		syncOpt.BeforeUID = latest.OldestUID
+		var (
+			res2 *SyncResult
+			err2 error
+		)
+		for attempt := 0; attempt < 3; attempt++ {
+			if werr := e.waitInFlight(ctx, flightKey); werr != nil {
+				latest = e.FolderPage(accountID, targetBox)
+				return len(res.Messages), latest.HasMore, werr
+			}
+			res2, err2 = e.SyncAccount(ctx, accountID, syncOpt)
+			if err2 != nil || res2 != nil {
+				break
+			}
+		}
+		latest = e.FolderPage(accountID, targetBox)
+		if err2 != nil {
+			return len(res.Messages), latest.HasMore, err2
+		}
+		if res2 != nil {
+			return len(res2.Messages), latest.HasMore, nil
+		}
 	}
 	return len(res.Messages), latest.HasMore, nil
 }
@@ -1737,7 +2136,7 @@ type FolderAllSyncProgress struct {
 const fullFolderSyncPageSize = 60
 
 // SyncFolderAll 将指定账号目标文件夹的全部远端邮件按页流式增量同步到本地缓存：
-// - 每页自动复用本地 CachedUIDs 仅下载缺失正文并同步最新已读/红旗状态，每小批实时写 SQLite 并触发 onBatch；
+// - 每页自动复用本地 CachedUIDs 仅下载缺失正文并同步最新已读/红旗状态，每小批汇报进度，每页写 SQLite 并触发 onBatch；
 // - 支持通过 ctx 随时安全取消，已落库的历史邮件完整保留；
 // - 若全程无错误扫完整个目录（到达序号 1），自动清理该目录在远端已彻底删除的历史残留邮件。
 func (e *Engine) SyncFolderAll(
@@ -1753,11 +2152,11 @@ func (e *Engine) SyncFolderAll(
 	flightKey := accountID + "\x00" + targetBox
 
 	var (
-		prog      FolderAllSyncProgress
-		beforeSeq uint32
-		seenIDs   = make(map[string]bool)
-		allRemote []Message
-		completed bool
+		prog       FolderAllSyncProgress
+		beforeSeq  uint32
+		seenIDs    = make(map[string]bool)
+		remoteKeys = make(map[string]struct{})
+		completed  bool
 	)
 	emitProgress := func() {
 		if onProgress != nil {
@@ -1782,7 +2181,7 @@ func (e *Engine) SyncFolderAll(
 			pageBefore := beforeSeq
 			pageBaseSynced := prog.Synced
 			pageBatchCount := 0
-			res, err = e.SyncAccount(ctx, accountID, SyncOptions{
+			res, err = e.syncAccount(ctx, accountID, SyncOptions{
 				FolderID:   targetBox,
 				MaxResults: fullFolderSyncPageSize,
 				BeforeSeq:  pageBefore,
@@ -1799,12 +2198,12 @@ func (e *Engine) SyncFolderAll(
 							emitProgress()
 						}
 					}
-					if onBatch != nil {
-						onBatch()
-					}
 				},
-			})
+			}, seenIDs)
 			if err != nil {
+				if pageBatchCount > 0 && onBatch != nil {
+					onBatch()
+				}
 				return prog, err
 			}
 			if res != nil {
@@ -1817,8 +2216,14 @@ func (e *Engine) SyncFolderAll(
 
 		for _, m := range res.Messages {
 			seenIDs[m.ID] = true
+			if key := TrashOriginKey(m); key != "" {
+				remoteKeys[key] = struct{}{}
+			}
 		}
-		allRemote = append(allRemote, res.Messages...)
+		// 每页一次更新列表，最后一页在全量对账完成后更新。
+		if onBatch != nil && res.HasMore && res.OldestSeq > 1 {
+			onBatch()
+		}
 		prog.Fetched += res.FetchedCount
 		prog.Reused += res.ReusedCount
 
@@ -1862,7 +2267,7 @@ func (e *Engine) SyncFolderAll(
 	}
 
 	if completed && ctx.Err() == nil {
-		e.reconcileFullFolderMessages(accountID, targetBox, seenIDs, allRemote)
+		e.reconcileFullFolderMessages(accountID, targetBox, seenIDs, remoteKeys)
 		if onBatch != nil {
 			onBatch()
 		}
@@ -1946,7 +2351,7 @@ func (e *Engine) SyncTargetsAll(
 
 // reconcileFullFolderMessages 在单目录完整扫到序号 1 后，清理该目录本地残留的远端已删除旧邮件，
 // 同时保留刚迁入尚在异步索引保护期内的邮件以及仍归属其他标签/文件夹的多标签邮件。
-func (e *Engine) reconcileFullFolderMessages(accountID, folderID string, seenIDs map[string]bool, allRemote []Message) {
+func (e *Engine) reconcileFullFolderMessages(accountID, folderID string, seenIDs map[string]bool, remoteKeys map[string]struct{}) {
 	var (
 		deleteIDs []string
 		toUpdate  []Message
@@ -1959,7 +2364,7 @@ func (e *Engine) reconcileFullFolderMessages(accountID, folderID string, seenIDs
 	}
 	kept := make([]Message, 0, len(existing))
 	for _, m := range existing {
-		if !slices.Contains(m.FolderIDs, folderID) || seenIDs[m.ID] {
+		if m.IsLocalDraft() || !slices.Contains(m.FolderIDs, folderID) || seenIDs[m.ID] {
 			kept = append(kept, m)
 			continue
 		}
@@ -1978,7 +2383,7 @@ func (e *Engine) reconcileFullFolderMessages(accountID, folderID string, seenIDs
 			deleteIDs = append(deleteIDs, m.ID)
 		}
 	}
-	kept = e.reconcilePendingMovesLocked(accountID, folderID, allRemote, kept)
+	kept = e.reconcileMoveKeysLocked(accountID, folderID, remoteKeys, kept)
 	// 若 pendingMoves 保护留住了某封邮件，避免误从 SQLite 删除
 	if len(deleteIDs) > 0 {
 		keptSet := make(map[string]bool, len(kept))
@@ -2016,7 +2421,7 @@ func (e *Engine) reconcileFullFolderMessages(accountID, folderID string, seenIDs
 }
 
 // PresyncCommonFolders 复用账号主 IMAP 长连接，在后台静默顺序同步全部未在冷却期内的文件夹
-//（优先已发送/草稿箱/红旗/已删除/归档，随后全部自定义子文件夹，最后垃圾邮件），
+// （优先已发送/草稿箱/红旗/已删除/归档，随后全部自定义子文件夹，最后垃圾邮件），
 // 配合 UID 轻量增量同步与持久化冷却，确保所有目录自动入库、点击 0ms 瞬出。
 func (e *Engine) PresyncCommonFolders(ctx context.Context, accountID string, onFolderDone func()) {
 	e.PresyncAccountFolders(ctx, accountID, nil, onFolderDone)
@@ -2314,7 +2719,7 @@ func replaceFolderMessages(existing []Message, folderID string, incoming []Messa
 		if m.BodyFullLoaded || !m.SnoozedUntil.IsZero() || m.InReplyTo != "" || len(m.References) > 0 {
 			richByID[m.ID] = m
 		}
-		if slices.Contains(m.FolderIDs, folderID) {
+		if !m.IsLocalDraft() && slices.Contains(m.FolderIDs, folderID) {
 			continue
 		}
 		out = append(out, m)
@@ -2332,6 +2737,28 @@ func replaceFolderMessages(existing []Message, folderID string, incoming []Messa
 		return out[i].ID > out[j].ID
 	})
 	return out
+}
+
+// 已排序的历史页通常只需追加。遇到重叠 UID、时间乱序或同秒排序冲突时回退到通用合并。
+func mergeHistoryPage(existing, incoming []Message) []Message {
+	if len(incoming) == 0 {
+		return existing
+	}
+	newer := func(a, b *Message) bool { return a.Date.After(b.Date) || (a.Date.Equal(b.Date) && a.ID > b.ID) }
+	ids := make(map[string]bool, len(incoming))
+	for i := range incoming {
+		msg := &incoming[i]
+		if ids[msg.ID] || (i > 0 && !newer(&incoming[i-1], msg)) {
+			return mergeFolderMessages(existing, incoming)
+		}
+		ids[msg.ID] = true
+	}
+	for i := range existing {
+		if ids[existing[i].ID] || !newer(&existing[i], &incoming[0]) || (i > 0 && !newer(&existing[i-1], &existing[i])) {
+			return mergeFolderMessages(existing, incoming)
+		}
+	}
+	return append(existing, incoming...)
 }
 
 // mergeFolderMessages 按邮件 ID 去重增量合并（更新同 ID 邮件最新状态，保留其余所有已有邮件），按时间倒序稳定排列。
@@ -2394,7 +2821,7 @@ func replaceLatestFolderWindow(existing []Message, folderID string, incoming []M
 		if m.BodyFullLoaded || !m.SnoozedUntil.IsZero() || m.InReplyTo != "" || len(m.References) > 0 {
 			fullByID[m.ID] = m
 		}
-		if !slices.Contains(m.FolderIDs, folderID) {
+		if m.IsLocalDraft() || !slices.Contains(m.FolderIDs, folderID) {
 			kept = append(kept, m)
 			continue
 		}
@@ -2522,6 +2949,143 @@ func applyFolderUnreadDelta(folders []Folder, deltas map[string]int) {
 	}
 }
 
+func messageCountsForFolderUnread(m Message) bool {
+	return m.Unread && !m.Deleted && !m.Archived
+}
+
+func messageFolderIDsForCount(m Message) []string {
+	if len(m.FolderIDs) > 0 {
+		out := make([]string, 0, len(m.FolderIDs))
+		seen := make(map[string]struct{}, len(m.FolderIDs))
+		for _, fid := range m.FolderIDs {
+			fid = strings.TrimSpace(fid)
+			if fid == "" {
+				continue
+			}
+			low := strings.ToLower(fid)
+			if _, ok := seen[low]; ok {
+				continue
+			}
+			seen[low] = struct{}{}
+			out = append(out, fid)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if box, _, err := splitRemoteID(m.RemoteID); err == nil && strings.TrimSpace(box) != "" {
+		return []string{strings.TrimSpace(box)}
+	}
+	return nil
+}
+
+func recordFolderDeltaTransition(unreadDeltas, totalDeltas map[string]int, before, after *Message) {
+	if before != nil {
+		beforeUnread := messageCountsForFolderUnread(*before)
+		for _, fid := range messageFolderIDsForCount(*before) {
+			totalDeltas[fid]--
+			if beforeUnread {
+				unreadDeltas[fid]--
+			}
+		}
+	}
+	if after != nil {
+		afterUnread := messageCountsForFolderUnread(*after)
+		for _, fid := range messageFolderIDsForCount(*after) {
+			totalDeltas[fid]++
+			if afterUnread {
+				unreadDeltas[fid]++
+			}
+		}
+	}
+}
+
+func countFolderUnreadInMessages(msgs []Message, folderID string) int {
+	target := strings.TrimSpace(folderID)
+	if target == "" {
+		return 0
+	}
+	unread := 0
+	for i := range msgs {
+		m := &msgs[i]
+		if !messageCountsForFolderUnread(*m) {
+			continue
+		}
+		for _, fid := range m.FolderIDs {
+			if strings.EqualFold(strings.TrimSpace(fid), target) {
+				unread++
+				break
+			}
+		}
+	}
+	return unread
+}
+
+// applyFolderCountDeltasLocked 在持有 e.mu 时按净差值更新指定账号受影响文件夹的 Unread / Total，
+// 返回发生变更的文件夹切片供锁外落盘 SQLite。
+func (e *Engine) applyFolderCountDeltasLocked(accountID string, unreadDeltas, totalDeltas map[string]int) []Folder {
+	if len(unreadDeltas) == 0 && len(totalDeltas) == 0 {
+		return nil
+	}
+	folders := e.folders[accountID]
+	if len(folders) == 0 {
+		return nil
+	}
+	resolveDelta := func(m map[string]int, folderID string) int {
+		if d, ok := m[folderID]; ok {
+			return d
+		}
+		total := 0
+		for k, v := range m {
+			if v != 0 && strings.EqualFold(k, folderID) {
+				total += v
+			}
+		}
+		return total
+	}
+	var (
+		nextFolders []Folder
+		updated     []Folder
+	)
+	for i := range folders {
+		ud := resolveDelta(unreadDeltas, folders[i].ID)
+		td := resolveDelta(totalDeltas, folders[i].ID)
+		if ud == 0 && td == 0 {
+			continue
+		}
+		nextUnread := folders[i].Unread + ud
+		if nextUnread < 0 {
+			nextUnread = 0
+		}
+		nextTotal := folders[i].Total + td
+		if nextTotal < 0 {
+			nextTotal = 0
+		}
+		if nextUnread == folders[i].Unread && nextTotal == folders[i].Total {
+			continue
+		}
+		if nextFolders == nil {
+			nextFolders = append([]Folder(nil), folders...)
+		}
+		nextFolders[i].Unread = nextUnread
+		nextFolders[i].Total = nextTotal
+		updated = append(updated, nextFolders[i])
+	}
+	if nextFolders != nil {
+		e.folders[accountID] = nextFolders
+	}
+	return updated
+}
+
+func (e *Engine) persistFolderCounts(accountID string, updatedFolders []Folder) {
+	if e.db == nil || len(updatedFolders) == 0 {
+		return
+	}
+	if err := e.db.UpdateFoldersCounts(accountID, updatedFolders); err != nil {
+		log.Printf("[mail] 更新 SQLite 文件夹未读计数失败 (account=%s): %v", accountID, err)
+	}
+}
+
 // mergeFolderSyncMetadata 将已有文件夹缓存中的 UIDValidity / LastSyncedAt / Total 合并进新拉取的目录列表，
 // 并对本次刚完成常规同步的 targetBox 写入最新同步时间戳、远端总数与 UIDVALIDITY。
 func mergeFolderSyncMetadata(prev, incoming []Folder, targetBox string, res *SyncResult, recordTargetSync bool) []Folder {
@@ -2564,15 +3128,20 @@ func diffChangedMessageIndices(existing []Message, incoming []Message) []int {
 	if len(incoming) == 0 {
 		return nil
 	}
-	byID := make(map[string]Message, len(existing))
-	for _, m := range existing {
-		byID[m.ID] = m
+	byID := make(map[string]*Message, len(incoming))
+	for i := range incoming {
+		byID[incoming[i].ID] = nil
+	}
+	for i := range existing {
+		if _, ok := byID[existing[i].ID]; ok {
+			byID[existing[i].ID] = &existing[i]
+		}
 	}
 	var changed []int
 	for i := range incoming {
 		inc := &incoming[i]
-		prev, ok := byID[inc.ID]
-		if !ok {
+		prev := byID[inc.ID]
+		if prev == nil {
 			changed = append(changed, i)
 			continue
 		}
@@ -3167,19 +3736,30 @@ func (e *Engine) updateCachedMessagesBatch(accountID string, remoteIDs []string,
 		return
 	}
 
-	var updated []Message
+	var (
+		updated        []Message
+		updatedFolders []Folder
+	)
 	e.mu.Lock()
 	list := e.messages[accountID]
 	if len(list) > 0 {
+		unreadDeltas := make(map[string]int)
+		totalDeltas := make(map[string]int)
 		next := make([]Message, len(list))
 		copy(next, list)
 		for i := range next {
-			if targetSet[next[i].RemoteID] && mutate(&next[i]) {
-				updated = append(updated, next[i])
+			if targetSet[next[i].RemoteID] {
+				before := next[i]
+				if mutate(&next[i]) {
+					after := next[i]
+					recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, &after)
+					updated = append(updated, after)
+				}
 			}
 		}
 		if len(updated) > 0 {
 			e.messages[accountID] = next
+			updatedFolders = e.applyFolderCountDeltasLocked(accountID, unreadDeltas, totalDeltas)
 			e.bumpDataVersion()
 		}
 	}
@@ -3188,6 +3768,7 @@ func (e *Engine) updateCachedMessagesBatch(accountID string, remoteIDs []string,
 	if len(updated) > 0 && e.db != nil {
 		_ = e.db.UpdateMessagesFlagsBatch(updated)
 	}
+	e.persistFolderCounts(accountID, updatedFolders)
 }
 
 func (e *Engine) Unarchive(ctx context.Context, accountID, remoteID string) error {
@@ -3396,13 +3977,17 @@ func (e *Engine) reconcilePendingMovesLocked(accountID, folderID string, remoteI
 	if len(e.pendingMoves) == 0 {
 		return merged
 	}
-	now := time.Now()
 	remoteKeys := make(map[string]struct{}, len(remoteIncoming))
 	for _, m := range remoteIncoming {
 		if k := TrashOriginKey(m); k != "" {
 			remoteKeys[k] = struct{}{}
 		}
 	}
+	return e.reconcileMoveKeysLocked(accountID, folderID, remoteKeys, merged)
+}
+
+func (e *Engine) reconcileMoveKeysLocked(accountID, folderID string, remoteKeys map[string]struct{}, merged []Message) []Message {
+	now := time.Now()
 	var preserve []Message
 	for key, op := range e.pendingMoves {
 		if !now.Before(op.expiresAt) {
@@ -3429,6 +4014,9 @@ func (e *Engine) Trash(ctx context.Context, accountID, remoteID string) error {
 	if err != nil {
 		return err
 	}
+	pendingTarget := []Message{{AccountID: accountID, RemoteID: remoteID}}
+	delSeq := e.beginPendingDeletes(pendingTarget, pendingDeleteTrash)
+	defer e.EndPendingDeletes(pendingTarget, delSeq)
 	// 在移动前捕获原邮件快照与原文件夹，以便后续从废纸篓还原回原位置
 	var (
 		origMsg      Message
@@ -3480,6 +4068,7 @@ func (e *Engine) Trash(ctx context.Context, accountID, remoteID string) error {
 	if hasMoved && trashFolderID != "" {
 		e.registerPendingMove(accountID, trashFolderID, movedMsg)
 	}
+	e.markPendingDeleteDone(accountID, []string{remoteID}, pendingDeleteTrash)
 	if trashFolderID != "" {
 		e.invalidateFolderSyncCooldown(accountID, trashFolderID)
 	}
@@ -3492,6 +4081,7 @@ func (e *Engine) Untrash(ctx context.Context, accountID, remoteID string) error 
 
 // UntrashTo 将废纸篓中的指定邮件移回目标文件夹（destBox 为空时默认移回 INBOX），并同步更新本地缓存与冷却。
 func (e *Engine) UntrashTo(ctx context.Context, accountID, remoteID, destBox string) error {
+	e.ClearPendingDelete(accountID, remoteID)
 	prov, _, err := e.providerFor(accountID)
 	if err != nil {
 		return err
@@ -3553,14 +4143,20 @@ func (e *Engine) updateCachedMessage(accountID, remoteID string, mutate func(*Me
 	next := make([]Message, 0, len(list))
 	var updatedMsgs []Message
 	var removedIDs []string
+	unreadDeltas := make(map[string]int)
+	totalDeltas := make(map[string]int)
 	for _, m := range list {
 		if m.RemoteID == remoteID {
 			changed = true
+			before := m
 			if mutate(&m) {
-				next = append(next, m)
-				updatedMsgs = append(updatedMsgs, m)
+				after := m
+				recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, &after)
+				next = append(next, after)
+				updatedMsgs = append(updatedMsgs, after)
 			} else {
-				removedIDs = append(removedIDs, m.ID)
+				recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, nil)
+				removedIDs = append(removedIDs, before.ID)
 			}
 			continue
 		}
@@ -3571,6 +4167,7 @@ func (e *Engine) updateCachedMessage(accountID, remoteID string, mutate func(*Me
 		return
 	}
 	e.messages[accountID] = next
+	updatedFolders := e.applyFolderCountDeltasLocked(accountID, unreadDeltas, totalDeltas)
 	e.bumpDataVersion()
 	e.mu.Unlock()
 
@@ -3582,6 +4179,7 @@ func (e *Engine) updateCachedMessage(accountID, remoteID string, mutate func(*Me
 			_ = e.db.DeleteMessagesByIDs(removedIDs)
 		}
 	}
+	e.persistFolderCounts(accountID, updatedFolders)
 }
 
 // SetOnNewMail 注册新邮件实时到达回调，由 IMAP IDLE 推送触发后在后台 goroutine 中调用。
@@ -3912,6 +4510,19 @@ func (e *Engine) Send(ctx context.Context, req SendRequest) (*Message, error) {
 }
 
 func (e *Engine) SaveDraft(ctx context.Context, req SendRequest) (*Message, error) {
+	e.draftMu.Lock()
+	defer e.draftMu.Unlock()
+	// 清理操作可能先于异步保存完成。不能把已删除的下载缓存写成新草稿的唯一附件引用。
+	if e.store != nil {
+		for _, att := range req.Attachments {
+			rel, err := filepath.Rel(e.store.AttachmentsDir(), att.Path)
+			if err == nil && filepath.IsLocal(rel) {
+				if fi, err := os.Stat(att.Path); err != nil || !fi.Mode().IsRegular() {
+					return nil, fmt.Errorf("草稿附件 %q 已失效，请重新加载", att.Filename)
+				}
+			}
+		}
+	}
 	prov, _, err := e.providerFor(req.AccountID)
 	if err != nil {
 		return nil, err
@@ -4202,7 +4813,7 @@ func (e *Engine) DeleteDraftMessage(ctx context.Context, draft Message) error {
 		return nil
 	}
 	_, uid, splitErr := splitRemoteID(draft.RemoteID)
-	isLocalOnlyDraft := splitErr != nil || uid == 0 || strings.Contains(draft.RemoteID, "\x00draft-") || draft.Provider == ProviderDemo
+	isLocalOnlyDraft := splitErr != nil || uid == 0 || draft.IsLocalDraft() || draft.Provider == ProviderDemo
 	if isLocalOnlyDraft {
 		e.removeCachedMessagesByID(draft.AccountID, []string{draft.ID})
 		if e.db != nil {
@@ -4302,6 +4913,9 @@ func (e *Engine) PermanentDeleteMessage(ctx context.Context, msg Message) error 
 	if err != nil {
 		return err
 	}
+	pendingTarget := []Message{msg}
+	delSeq := e.beginPendingDeletes(pendingTarget, pendingDeletePermanent)
+	defer e.EndPendingDeletes(pendingTarget, delSeq)
 	if pd, ok := prov.(interface {
 		PermanentDelete(context.Context, string) error
 	}); ok {
@@ -4315,16 +4929,30 @@ func (e *Engine) PermanentDeleteMessage(ctx context.Context, msg Message) error 
 	e.mu.Lock()
 	cur := e.messages[msg.AccountID]
 	kept := make([]Message, 0, len(cur))
+	unreadDeltas := make(map[string]int)
+	totalDeltas := make(map[string]int)
+	removedAny := false
 	for _, it := range cur {
 		if it.ID != msg.ID {
 			kept = append(kept, it)
+		} else {
+			removedAny = true
+			before := it
+			recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, nil)
 		}
 	}
 	e.messages[msg.AccountID] = kept
+	var updatedFolders []Folder
+	if removedAny {
+		updatedFolders = e.applyFolderCountDeltasLocked(msg.AccountID, unreadDeltas, totalDeltas)
+		e.bumpDataVersion()
+	}
 	e.mu.Unlock()
 	if e.db != nil {
 		_ = e.db.DeleteMessageByID(msg.ID)
 	}
+	e.markPendingDeleteDone(msg.AccountID, []string{msg.RemoteID}, pendingDeletePermanent)
+	e.persistFolderCounts(msg.AccountID, updatedFolders)
 	return nil
 }
 
@@ -4358,6 +4986,8 @@ func (e *Engine) PermanentDeleteMessagesBatch(ctx context.Context, msgs []Messag
 	if len(acctOrder) == 0 {
 		return 0, 0
 	}
+	batchSeq := e.beginPendingDeletes(msgs, pendingDeletePermanent)
+	defer e.EndPendingDeletes(msgs, batchSeq)
 
 	var (
 		wg        sync.WaitGroup
@@ -4424,6 +5054,9 @@ func (e *Engine) PermanentDeleteMessagesBatch(ctx context.Context, msgs []Messag
 					if len(chunkDelIDs) > 0 {
 						e.removeCachedMessagesByID(id, chunkDelIDs)
 					}
+					if len(doneRemoteIDs) > 0 {
+						e.markPendingDeleteDone(id, doneRemoteIDs, pendingDeletePermanent)
+					}
 					reportProgress(chunkCount)
 				})
 				if batchErr != nil {
@@ -4479,6 +5112,8 @@ func (e *Engine) TrashMessagesBatch(ctx context.Context, msgs []Message, onProgr
 	if len(acctOrder) == 0 {
 		return 0, 0, nil
 	}
+	batchSeq := e.beginPendingDeletes(msgs, pendingDeleteTrash)
+	defer e.EndPendingDeletes(msgs, batchSeq)
 
 	var (
 		wg        sync.WaitGroup
@@ -4566,6 +5201,7 @@ func (e *Engine) TrashMessagesBatch(ctx context.Context, msgs []Message, onProgr
 					}
 					if len(chunkRemotes) > 0 {
 						e.applyTrashedBatchLocal(id, chunkRemotes, trashFolderID)
+						e.markPendingDeleteDone(id, chunkRemotes, pendingDeleteTrash)
 						doneCount += chunkCount
 						reportProgress(chunkCount)
 					}
@@ -4623,18 +5259,31 @@ func (e *Engine) removeCachedMessagesByID(accountID string, ids []string) {
 	e.mu.Lock()
 	cur := e.messages[accountID]
 	kept := make([]Message, 0, len(cur))
+	unreadDeltas := make(map[string]int)
+	totalDeltas := make(map[string]int)
+	removedAny := false
 	for _, m := range cur {
 		if !idSet[m.ID] {
 			kept = append(kept, m)
+		} else {
+			removedAny = true
+			before := m
+			recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, nil)
 		}
 	}
 	e.messages[accountID] = kept
+	var updatedFolders []Folder
+	if removedAny {
+		updatedFolders = e.applyFolderCountDeltasLocked(accountID, unreadDeltas, totalDeltas)
+		e.bumpDataVersion()
+	}
 	e.mu.Unlock()
 	if e.db != nil {
 		if err := e.db.ApplySyncBatch(accountID, nil, false, nil, ids); err != nil {
 			log.Printf("[mail] 批量删除 SQLite 邮件缓存失败 (account=%s): %v", accountID, err)
 		}
 	}
+	e.persistFolderCounts(accountID, updatedFolders)
 }
 
 func (e *Engine) applyTrashedBatchLocal(accountID string, remoteIDs []string, trashFolderID string) {
@@ -4646,20 +5295,25 @@ func (e *Engine) applyTrashedBatchLocal(accountID string, remoteIDs []string, tr
 		remSet[rid] = true
 	}
 	var (
-		updated   []Message
-		deleteIDs []string
-		movedMsgs []Message
+		updated        []Message
+		deleteIDs      []string
+		movedMsgs      []Message
+		updatedFolders []Folder
 	)
 	e.mu.Lock()
 	cur := e.messages[accountID]
 	next := make([]Message, 0, len(cur))
+	unreadDeltas := make(map[string]int)
+	totalDeltas := make(map[string]int)
 	for _, m := range cur {
 		if !remSet[m.RemoteID] {
 			next = append(next, m)
 			continue
 		}
+		before := m
 		// 已在废纸篓中的邮件已从云端彻底清除，直接移出本地缓存
 		if m.Deleted || m.FolderRole == RoleTrash {
+			recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, nil)
 			deleteIDs = append(deleteIDs, m.ID)
 			continue
 		}
@@ -4671,11 +5325,14 @@ func (e *Engine) applyTrashedBatchLocal(accountID string, remoteIDs []string, tr
 		} else {
 			m.FolderIDs = nil
 		}
-		next = append(next, m)
-		updated = append(updated, m)
-		movedMsgs = append(movedMsgs, m)
+		after := m
+		recordFolderDeltaTransition(unreadDeltas, totalDeltas, &before, &after)
+		next = append(next, after)
+		updated = append(updated, after)
+		movedMsgs = append(movedMsgs, after)
 	}
 	e.messages[accountID] = next
+	updatedFolders = e.applyFolderCountDeltasLocked(accountID, unreadDeltas, totalDeltas)
 	e.bumpDataVersion()
 	e.mu.Unlock()
 
@@ -4696,6 +5353,7 @@ func (e *Engine) applyTrashedBatchLocal(accountID string, remoteIDs []string, tr
 			}
 		}
 	}
+	e.persistFolderCounts(accountID, updatedFolders)
 }
 
 type clearFolderAllProvider interface {
@@ -4808,11 +5466,19 @@ func (e *Engine) applyClearedFolderLocal(accountID, folderID string, role Folder
 		updatedFolders []Folder
 		saveFolders    bool
 	)
+	now := time.Now()
 	e.mu.Lock()
 	cur := e.messages[accountID]
 	kept := make([]Message, 0, len(cur))
 	for _, m := range cur {
-		inFolder := slices.Contains(m.FolderIDs, folderID) || (role != "" && role != RoleCustom && len(m.FolderIDs) == 0 && m.FolderRole == role)
+		hasFolder := false
+		for _, fid := range m.FolderIDs {
+			if strings.EqualFold(fid, folderID) {
+				hasFolder = true
+				break
+			}
+		}
+		inFolder := hasFolder || (role != "" && role != RoleCustom && len(m.FolderIDs) == 0 && m.FolderRole == role)
 		if !inFolder {
 			kept = append(kept, m)
 			continue
@@ -4821,7 +5487,7 @@ func (e *Engine) applyClearedFolderLocal(accountID, folderID string, role Folder
 			// 多标签邮件仅剥离当前文件夹标签，保留其余归属
 			remain := make([]string, 0, len(m.FolderIDs))
 			for _, fid := range m.FolderIDs {
-				if fid != folderID {
+				if !strings.EqualFold(fid, folderID) {
 					remain = append(remain, fid)
 				}
 			}
@@ -4858,9 +5524,10 @@ func (e *Engine) applyClearedFolderLocal(accountID, folderID string, role Folder
 	if folders := e.folders[accountID]; len(folders) > 0 {
 		nextFolders := append([]Folder(nil), folders...)
 		for i := range nextFolders {
-			if nextFolders[i].ID == folderID {
+			if strings.EqualFold(nextFolders[i].ID, folderID) {
 				nextFolders[i].Total = 0
 				nextFolders[i].Unread = 0
+				nextFolders[i].LastSyncedAt = now
 				saveFolders = true
 				break
 			}
@@ -4870,6 +5537,7 @@ func (e *Engine) applyClearedFolderLocal(accountID, folderID string, role Folder
 			updatedFolders = nextFolders
 		}
 	}
+	e.bumpDataVersion()
 	e.mu.Unlock()
 
 	if !permanent && trashFolderID != "" {
@@ -4914,28 +5582,49 @@ func diffRemovedMessageIDs(prev, next []Message) []string {
 	return removed
 }
 
-// ClearLocalCache 清除全部账号的本地 SQLite 缓存与内存缓存（不删除账号配置与凭据），供存储空间清理中心使用。
-func (e *Engine) ClearLocalCache() {
+// ClearLocalCache 只清理可从服务器重建的数据，保留本地草稿及其附件。
+func (e *Engine) ClearLocalCache() error {
+	e.draftMu.Lock()
+	defer e.draftMu.Unlock()
+	if e.db != nil {
+		if err := e.db.ClearAll(); err != nil {
+			return err
+		}
+	}
+	keep := make(map[string]bool)
 	e.mu.Lock()
-	accounts := append([]AccountConfig(nil), e.accounts...)
-	for _, a := range accounts {
-		delete(e.messages, a.ID)
+	for id, msgs := range e.messages {
+		var drafts []Message
+		for _, msg := range msgs {
+			if !msg.IsLocalDraft() {
+				continue
+			}
+			drafts = append(drafts, msg)
+			for _, att := range msg.Attachments {
+				if att.LocalPath != "" {
+					keep[att.LocalPath] = true
+				}
+			}
+		}
+		e.messages[id] = drafts
 	}
 	e.lastFolderSync = map[string]time.Time{}
 	e.folderUIDValidity = map[string]uint32{}
 	e.folderPages = map[string]FolderPageState{}
 	e.pendingRead = map[string]pendingReadOp{}
+	e.pendingDeletes = map[string]pendingDeleteOp{}
 	e.pendingMoves = map[string]pendingMoveOp{}
 	e.trashOrigins = map[string]TrashOriginRecord{}
+	e.bumpDataVersion()
 	e.mu.Unlock()
-	if e.db != nil {
-		_ = e.db.ClearAll()
-	}
 	if e.store != nil {
-		_ = e.store.ClearAttachmentsDir()
+		if err := e.store.ClearAttachmentsExcept(keep); err != nil {
+			return err
+		}
 	}
 	runtime.GC()
 	debug.FreeOSMemory()
+	return nil
 }
 
 // ReclaimMemory 在窗口隐藏进入后台休眠或大批量同步完成后温和回收 SQLite 页缓存与 Go 空闲内存页。

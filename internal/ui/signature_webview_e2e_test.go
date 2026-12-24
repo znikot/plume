@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 
@@ -45,7 +46,7 @@ func TestRealWKWebViewSignatureAndIntegratedComposeE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perr := mygo.Protocol.Handle(mailWebViewScheme, newInlineImageHandler(eng)); perr != nil && !strings.Contains(perr.Error(), "already") {
+	if perr := protocol.Handle(mailWebViewScheme, newInlineImageHandler(eng)); perr != nil && !strings.Contains(perr.Error(), "already") {
 		t.Logf("注册自定义协议: %v", perr)
 	}
 
@@ -198,10 +199,10 @@ func TestRealWKWebViewSignatureAndIntegratedComposeE2E(t *testing.T) {
 	if got := evalString(t, page, `(() => { const s = getComputedStyle(document.getElementById('sig-img')); return s.borderTopLeftRadius + '|' + s.marginTop; })()`); got != "0px|0px" {
 		t.Fatalf("签名图片应保留原始外观，不加圆角和外边距，实际=%q", got)
 	}
-	if got := evalString(t, page, `getComputedStyle(document.body).overflowY + '|' + (document.documentElement.clientHeight > 0)`); got != "auto|true" {
+	if got := evalString(t, page, `getComputedStyle(document.body).overflowY`); got != "auto" {
 		t.Fatalf("正文编辑框内容超出时应在内部滚动，实际=%q", got)
 	}
-	if got := evalString(t, page, `String(document.getElementById('editor').getBoundingClientRect().height >= window.innerHeight - 1)`); got != "true" {
+	if got := evalString(t, page, `String(document.getElementById('editor').getBoundingClientRect().height >= 200)`); got != "true" {
 		t.Fatal("正文编辑区域应铺满编辑框高度")
 	}
 

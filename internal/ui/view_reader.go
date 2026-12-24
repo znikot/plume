@@ -182,10 +182,15 @@ func renderReaderToolbar(m *MailModel) {
 			s.BorderColor(colBorderSubtle),
 		)
 	}
+	bottomPad := float32(0)
+	if isDarwinUI() {
+		// macOS 下与左/中栏及红绿灯垂直中心（25.5pt）保持同一水平基准线
+		bottomPad = 7
+	}
 	myui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(44),
-		s.Padding(0, rightPad, 0, 20),
+		s.Padding(0, rightPad, bottomPad, 20),
 		toolbarSurface,
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
@@ -1435,10 +1440,11 @@ func renderAISummaryCard(m *MailModel, emailID string) {
 				default:
 					m.aiMarkdownOpts.WrapCode = true
 					if m.aiMarkdownOpts.OnLink == nil {
-						m.aiMarkdownOpts.OnLink = func(dest string) {
+						m.aiMarkdownOpts.OnLink = func(dest string) bool {
 							if myui.SafeToOpen(dest) {
 								go func(u string) { _ = mygo.Shell.OpenExternal(u) }(dest)
 							}
+							return true
 						}
 					}
 					myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {

@@ -198,6 +198,46 @@ func DefaultSMTPPort(mode string) int {
 	return 465
 }
 
+// MicrosoftConsumerTenantID 是微软个人版账号（Outlook.com / Hotmail / Live / MSN）在 id_token 中固定的租户 GUID。
+const MicrosoftConsumerTenantID = "9188040d-6c67-4c5b-b112-36a304b66dad"
+
+// IsMicrosoftPersonalEmail 判断邮箱域名是否为常见微软个人邮箱域名。
+func IsMicrosoftPersonalEmail(email string) bool {
+	at := strings.LastIndexByte(strings.TrimSpace(email), '@')
+	if at < 0 {
+		return false
+	}
+	domain := strings.ToLower(strings.TrimSpace(email[at+1:]))
+	switch {
+	case domain == "outlook.com", strings.HasPrefix(domain, "outlook."):
+		return true
+	case domain == "hotmail.com", strings.HasPrefix(domain, "hotmail."):
+		return true
+	case domain == "live.com", strings.HasPrefix(domain, "live."):
+		return true
+	case domain == "msn.com":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultOutlookSMTPHost 根据授权识别到的租户 ID 与邮箱域名推荐更稳妥的微软 SMTP 发信主机：
+// 个人版 Outlook.com / Hotmail 优先使用 smtp-mail.outlook.com，Microsoft 365 组织账号使用 smtp.office365.com。
+func DefaultOutlookSMTPHost(email, tokenTenantID string) string {
+	tid := strings.ToLower(strings.TrimSpace(tokenTenantID))
+	if tid != "" && tid != "common" && tid != "consumers" {
+		if tid == MicrosoftConsumerTenantID {
+			return "smtp-mail.outlook.com"
+		}
+		return "smtp.office365.com"
+	}
+	if strings.TrimSpace(email) == "" || IsMicrosoftPersonalEmail(email) {
+		return "smtp-mail.outlook.com"
+	}
+	return "smtp.office365.com"
+}
+
 // ApplyPreset 根据预设补全账号中未填写的默认服务器参数与配色。
 func ApplyPreset(cfg *AccountConfig) {
 	p := PresetByType(cfg.Provider)
