@@ -318,6 +318,102 @@ func (s *Store) ClearAttachmentsExcept(keep map[string]bool) error {
 	})
 }
 
+// PruneAttachmentsOlderThan 删除附件下载缓存中早于 cutoff 的临时文件。
+// keep 中的路径以及 attachments/drafts/ 下的草稿附件始终保留；不跟随符号链接。
+// AI-generated: 按保留期限清理附件下载缓存。
+// AI-generated since: 2026-12-24
+func (s *Store) PruneAttachmentsOlderThan(cutoff time.Time, keep map[string]bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root := s.AttachmentsDir()
+	draftsDir := filepath.Join(root, "drafts")
+	keepClean := make(map[string]bool, len(keep))
+	for path := range keep {
+		if path == "" {
+			continue
+		}
+		keepClean[filepath.Clean(path)] = true
+	}
+	removed := 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		clean := filepath.Clean(path)
+		if keepClean[clean] || keep[path] || pathUnderDir(clean, draftsDir) {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			if os.IsNotExist(infoErr) {
+				return nil
+			}
+			return infoErr
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		removed++
+		return nil
+	})
+	if err != nil {
+		return removed, err
+	}
+	if cleanErr := removeEmptyAttachmentDirs(root, draftsDir); cleanErr != nil {
+		return removed, cleanErr
+	}
+	return removed, nil
+}
+
+func pathUnderDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+func removeEmptyAttachmentDirs(root, draftsDir string) error {
+	var dirs []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || path == root || path == draftsDir || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		dirs = append(dirs, path)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		entries, readErr := os.ReadDir(dirs[i])
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return readErr
+		}
+		if len(entries) == 0 {
+			if rmErr := os.Remove(dirs[i]); rmErr != nil && !os.IsNotExist(rmErr) {
+				return rmErr
+			}
+		}
+	}
+	return nil
+}
+
 // LoadJSON 从数据目录相对路径读取 JSON；文件不存在返回 os.ErrNotExist。
 func (s *Store) LoadJSON(relPath string, dst any) error {
 	s.mu.Lock()

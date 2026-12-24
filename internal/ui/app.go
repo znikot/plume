@@ -1092,6 +1092,8 @@ func Run(opts RunOptions) error {
 		model.StartCLIIfEnabled()
 		// 启动后台签名增量更新检查
 		upMgr.StartBackground(model.stopCh)
+		// 启动附件下载缓存清理：到期后清理超过 30 天的临时附件，之后每天一次
+		model.StartAttachmentCachePruneLoop()
 	})
 
 	mygo.App.OnQuitCanceled(func() {

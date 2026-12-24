@@ -4794,7 +4794,7 @@ func renderSettingsStorageTab(m *MailModel) {
 	myui.Column().Style(s.Width(s.Fill), s.Padding(22, 24), s.Gap(16)).Children(func() {
 		// 1. 本地磁盘占用概览与一键清理
 		renderSettingsCard(func() {
-			renderSettingsRow("本地邮件缓存", "清理离线邮件和预览文件，保留本地草稿及其附件", func() {
+			renderSettingsRow("本地邮件缓存", "附件下载缓存保留 30 天并每天自动清理；清空缓存会清理离线邮件，保留本地草稿及其附件", func() {
 				myui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					myui.Text(func() string {
 						st := m.storageStats.Get()

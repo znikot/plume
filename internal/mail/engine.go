@@ -5591,8 +5591,8 @@ func (e *Engine) ClearLocalCache() error {
 			return err
 		}
 	}
-	keep := make(map[string]bool)
 	e.mu.Lock()
+	keep := e.draftAttachmentKeepLocked()
 	for id, msgs := range e.messages {
 		var drafts []Message
 		for _, msg := range msgs {
@@ -5600,11 +5600,6 @@ func (e *Engine) ClearLocalCache() error {
 				continue
 			}
 			drafts = append(drafts, msg)
-			for _, att := range msg.Attachments {
-				if att.LocalPath != "" {
-					keep[att.LocalPath] = true
-				}
-			}
 		}
 		e.messages[id] = drafts
 	}
@@ -5625,6 +5620,45 @@ func (e *Engine) ClearLocalCache() error {
 	runtime.GC()
 	debug.FreeOSMemory()
 	return nil
+}
+
+// AttachmentCacheMaxAge 是打开、复制和预览写入的附件下载缓存保留时长。
+const AttachmentCacheMaxAge = 30 * 24 * time.Hour
+
+// draftAttachmentKeepLocked 收集本地草稿附件路径。调用方须已持有 e.mu。
+func (e *Engine) draftAttachmentKeepLocked() map[string]bool {
+	keep := make(map[string]bool)
+	for _, msgs := range e.messages {
+		for _, msg := range msgs {
+			if !msg.IsLocalDraft() {
+				continue
+			}
+			for _, att := range msg.Attachments {
+				if att.LocalPath != "" {
+					keep[att.LocalPath] = true
+				}
+			}
+		}
+	}
+	return keep
+}
+
+// PruneExpiredAttachmentCache 删除超过保留期的附件下载缓存，保留本地草稿及其附件。
+// AI-generated: 清理过期附件下载缓存。
+// AI-generated since: 2026-12-24
+func (e *Engine) PruneExpiredAttachmentCache(now time.Time) (int, error) {
+	if e == nil || e.store == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.draftMu.Lock()
+	defer e.draftMu.Unlock()
+	e.mu.Lock()
+	keep := e.draftAttachmentKeepLocked()
+	e.mu.Unlock()
+	return e.store.PruneAttachmentsOlderThan(now.Add(-AttachmentCacheMaxAge), keep)
 }
 
 // ReclaimMemory 在窗口隐藏进入后台休眠或大批量同步完成后温和回收 SQLite 页缓存与 Go 空闲内存页。
