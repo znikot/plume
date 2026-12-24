@@ -12,8 +12,37 @@ import (
 )
 
 type segTab struct {
-	id    string
-	label string
+	id         string
+	label      string
+	email      string
+	provider   mail.ProviderType
+	iconPreset mail.ProviderType
+}
+
+func accountSegLabel(a mail.AccountConfig) string {
+	if lbl := strings.TrimSpace(a.Label); lbl != "" {
+		return lbl
+	}
+	if name := strings.TrimSpace(a.DisplayName); name != "" {
+		return name
+	}
+	if email := strings.TrimSpace(a.Email); email != "" {
+		return email
+	}
+	return a.ID
+}
+
+func listAccountBadgeProvider(id string, provider, iconPreset mail.ProviderType) mail.ProviderType {
+	badge := mail.AccountBadgeProvider(mail.AccountConfig{Provider: provider, IconPreset: iconPreset})
+	if badge == mail.ProviderDemo {
+		switch id {
+		case "demo-personal":
+			return mail.Provider163
+		case "demo-icloud":
+			return mail.ProviderICloud
+		}
+	}
+	return badge
 }
 
 func renderListServiceIcon(m *MailModel, rowMsg *myui.Memo[mail.Message]) {
@@ -65,17 +94,17 @@ func renderEmailListPane(m *MailModel, collapse *myui.Animated) {
 	segTabs := myui.NewMemoFunc(func() []segTab {
 		tabs := []segTab{{id: "", label: "全部"}}
 		for _, a := range m.accounts.Get() {
-			lbl := a.Label
-			if lbl == "" {
-				lbl = a.DisplayName
-			}
-			tabs = append(tabs, segTab{id: a.ID, label: lbl})
-			if len(tabs) >= 6 {
-				break
-			}
+			tabs = append(tabs, segTab{
+				id:         a.ID,
+				label:      accountSegLabel(a),
+				email:      a.Email,
+				provider:   a.Provider,
+				iconPreset: a.IconPreset,
+			})
 		}
 		return tabs
 	}, slices.Equal)
+	tabScroll := myui.NewScrollState()
 
 	// 侧边栏收起时，邮件列表去掉独立悬浮卡片壳，直接融入左侧深色/浅色画布与 52px 细图标栏浑然一体，
 	// 彻底避免卡片左边框切过红绿灯；展开时恢复独立悬浮圆角卡片。
@@ -873,7 +902,7 @@ func renderEmailListPane(m *MailModel, collapse *myui.Animated) {
 								return mail.NormalizeSearchField(m.searchField.Get()) == opt.field
 							})
 							myui.Row().
-								Label("搜索范围：" + opt.label).
+								Label("搜索范围："+opt.label).
 								Style(
 									s.Height(22),
 									s.Padding(0, 8),
@@ -962,8 +991,8 @@ func renderEmailListPane(m *MailModel, collapse *myui.Animated) {
 									)
 								}
 								myui.Row().
-									Label("按联系人检索：" + disp).
-									Tooltip("点击按 " + c.Email + " 精确检索往来邮件").
+									Label("按联系人检索："+disp).
+									Tooltip("点击按 "+c.Email+" 精确检索往来邮件").
 									Style(
 										s.Width(s.Fill),
 										s.Height(26),
@@ -1003,89 +1032,12 @@ func renderEmailListPane(m *MailModel, collapse *myui.Animated) {
 				})
 			})
 
-			// 同心圆角账号分段控制器（仅在全局快捷视图且存在多个账号时显示，避免单账号或具体邮箱目录冗余占位）
+			// 账号切换条：完整邮箱名 + 品牌图标；超出宽度时左右滚动，避免等分截断。
 			showSegTabs := myui.NewMemo(func() bool {
 				return m.activeScope.Get() == ScopeQuick && len(m.accounts.Get()) > 1
 			})
 			myui.Show(showSegTabs, func() {
-				segTrackAttr := s.Of(
-					s.Radius(10),
-					s.Background(colSegTrack),
-				)
-				segItemR := float32(7)
-				if smartisan {
-					segTrackAttr = smWellAttr(true, 8.5)
-					segItemR = 6.5
-				}
-				myui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(2, 14, 10, 14),
-				).Children(func() {
-					myui.Row().Style(
-						s.Width(s.Fill),
-						s.Height(32),
-						s.Padding(3),
-						segTrackAttr,
-						s.Gap(2),
-					).Children(func() {
-						myui.For(segTabs, func(t segTab) string { return t.id }, func(seg segTab) {
-							isActive := myui.NewMemo(func() bool {
-								return m.activeAccountID.Get() == seg.id
-							})
-							myui.Box().Label("筛选账号："+seg.label).Style(
-								s.Grow(1),
-								s.Height(s.Fill),
-								s.Radius(segItemR),
-								s.Cursor(s.CursorPointer),
-								s.Pressed(s.Scale(0.97)),
-								myui.Animate(trTactile),
-							).OnClick(func() {
-								m.SelectAccount(seg.id)
-							}).Children(func() {
-								myui.Show(isActive, func() {
-									if smartisan {
-										myui.Box().Style(
-											s.Position(s.Absolute),
-											s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-											smButtonAttr(true, 6.5, false),
-											myui.Animate(trSegThumb),
-										)
-										return
-									}
-									myui.Box().Style(
-										s.Position(s.Absolute),
-										s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-										s.Radius(7),
-										s.Background(colSegThumb),
-										s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Color: colSecBtnShadow}),
-										myui.Animate(trSegThumb),
-									)
-								})
-								myui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), centerBoth).Children(func() {
-									myui.Text(seg.label).Style(
-										s.FontSize(12.5),
-										s.FontWeight(func() s.Weight {
-											if isActive.Get() {
-												if smartisan {
-													return s.Semibold
-												}
-												return s.Medium
-											}
-											return s.Regular
-										}),
-										s.TextColor(func() s.Color {
-											if isActive.Get() {
-												return textPri
-											}
-											return textSec
-										}),
-										s.SingleLine(true),
-									)
-								})
-							})
-						})
-					})
-				})
+				renderListAccountSegTabs(m, smartisan, textPri, textSec, segTabs, tabScroll)
 			})
 
 			// 多选批量操作条（点击顶栏「多选」、按 Cmd+A 或 Cmd/Shift 多选时展开）
@@ -1453,6 +1405,195 @@ func renderEmailListPane(m *MailModel, collapse *myui.Animated) {
 				})
 			})
 		})
+	})
+}
+
+// AI-generated: 列表顶栏邮箱切换条，完整名称、品牌图标与横向滚动。
+// AI-generated since: 2026-12-24
+func renderListAccountSegTabs(m *MailModel, smartisan bool, textPri, textSec s.Color, segTabs *myui.Memo[[]segTab], tabScroll *myui.ScrollState) {
+	segTrackAttr := s.Of(
+		s.Radius(10),
+		s.Background(colSegTrack),
+	)
+	segItemR := float32(7)
+	if smartisan {
+		segTrackAttr = smWellAttr(true, 8.5)
+		segItemR = 6.5
+	}
+	overflow := myui.NewMemo(func() bool {
+		return tabScroll.MaxX() > 0.5
+	})
+	canLeft := myui.NewMemo(func() bool {
+		return tabScroll.X() > 0.5
+	})
+	canRight := myui.NewMemo(func() bool {
+		return tabScroll.X() < tabScroll.MaxX()-0.5
+	})
+	scrollBy := func(dir float32) {
+		step := float32(120)
+		next := tabScroll.X() + dir*step
+		if next < 0 {
+			next = 0
+		}
+		if maxX := tabScroll.MaxX(); next > maxX {
+			next = maxX
+		}
+		tabScroll.ScrollTo(next, 0, myui.Smooth)
+	}
+
+	myui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(2, 14, 10, 14),
+		s.Align(s.Center),
+		s.Gap(4),
+	).Children(func() {
+		myui.Show(overflow, func() {
+			renderListAccountSegScrollBtn("向左滚动邮箱", true, canLeft, func() { scrollBy(-1) })
+		})
+		strip := myui.Row().Label("邮箱切换条").Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Height(32),
+			s.Padding(3),
+			s.Overflow(s.ScrollX),
+			segTrackAttr,
+			s.Gap(2),
+		).TrackScroll(tabScroll).Scrollbars(false).OnScroll(func(ev myui.ScrollEvent) bool {
+			// 触控板横滑交给原生 ScrollX；鼠标竖向滚轮映射为左右滚动。
+			if ev.DX != 0 || ev.DY == 0 || tabScroll.MaxX() <= 0.5 {
+				return false
+			}
+			cur := tabScroll.X()
+			next := cur + ev.DY
+			if next < 0 {
+				next = 0
+			}
+			if maxX := tabScroll.MaxX(); next > maxX {
+				next = maxX
+			}
+			if next == cur {
+				return true
+			}
+			tabScroll.ScrollTo(next, 0)
+			return true
+		})
+		strip.Children(func() {
+			myui.For(segTabs, func(t segTab) string { return t.id }, func(seg segTab) {
+				isActive := myui.NewMemo(func() bool {
+					return m.activeAccountID.Get() == seg.id
+				})
+				tip := seg.email
+				if tip == "" {
+					tip = seg.label
+				}
+				item := myui.Box().Label("筛选账号："+seg.label).Tooltip(tip).Style(
+					s.NoShrink(true),
+					s.Height(s.Fill),
+					s.Padding(0, 10),
+					s.Radius(segItemR),
+					s.Cursor(s.CursorPointer),
+					s.Pressed(s.Scale(0.97)),
+					myui.Animate(trTactile),
+				)
+				item.OnClick(func() {
+					m.SelectAccount(seg.id)
+					item.ScrollIntoView(myui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true, Animation: &myui.Smooth})
+				}).Children(func() {
+					myui.Show(isActive, func() {
+						if smartisan {
+							myui.Box().Style(
+								s.Position(s.Absolute),
+								s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+								smButtonAttr(true, 6.5, false),
+								myui.Animate(trSegThumb),
+							)
+							return
+						}
+						myui.Box().Style(
+							s.Position(s.Absolute),
+							s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+							s.Radius(7),
+							s.Background(colSegThumb),
+							s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Color: colSecBtnShadow}),
+							myui.Animate(trSegThumb),
+						)
+					})
+					myui.Row().Style(s.Height(s.Fill), centerBoth, s.Gap(5), s.NoShrink(true)).Children(func() {
+						if seg.id == "" {
+							myui.Icon(icoInbox).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(func() s.Color {
+								if isActive.Get() {
+									return textPri
+								}
+								return textSec
+							}))
+						} else {
+							renderProviderBadge(listAccountBadgeProvider(seg.id, seg.provider, seg.iconPreset), 14)
+						}
+						myui.Text(seg.label).Style(
+							s.FontSize(12.5),
+							s.FontWeight(func() s.Weight {
+								if isActive.Get() {
+									if smartisan {
+										return s.Semibold
+									}
+									return s.Medium
+								}
+								return s.Regular
+							}),
+							s.TextColor(func() s.Color {
+								if isActive.Get() {
+									return textPri
+								}
+								return textSec
+							}),
+							s.SingleLine(true),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						)
+					})
+				})
+			})
+		})
+		myui.Show(overflow, func() {
+			renderListAccountSegScrollBtn("向右滚动邮箱", false, canRight, func() { scrollBy(1) })
+		})
+	})
+}
+
+func renderListAccountSegScrollBtn(label string, left bool, enabled *myui.Memo[bool], onClick func()) {
+	fg := uiTextSecondaryCol()
+	myui.Row().Label(label).Tooltip(label).Style(
+		s.Width(22),
+		s.Height(32),
+		s.NoShrink(true),
+		centerBoth,
+		s.Radius(8),
+		s.Cursor(s.CursorPointer),
+		s.Background(colSegTrack),
+		s.Opacity(func() float32 {
+			if enabled.Get() {
+				return 1
+			}
+			return 0.42
+		}),
+		s.Hover(s.Background(colNavHover)),
+		s.Pressed(s.Scale(0.94)),
+		myui.Animate(trTactile),
+	).OnClick(func() {
+		if enabled.Peek() {
+			onClick()
+		}
+	}).Children(func() {
+		rot := float32(0)
+		if left {
+			rot = 180
+		}
+		myui.Icon(icoChevronRt).Style(
+			s.Width(14),
+			s.Height(14),
+			s.TextColor(fg),
+			s.Rotate(rot),
+		)
 	})
 }
 
