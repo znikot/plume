@@ -431,13 +431,14 @@ type MailModel struct {
 	aiMarkdownOpts          markdown.Options
 
 	// ⌘K 命令面板、Toast 与右上角实时新邮件通知卡片
-	palette           *command.State
-	toastSig          *myui.Signal[toastEvent]
-	newMailPopup      *myui.Signal[*NewMailPopupItem]
-	newMailSeq        uint64
-	attachContextMenu *myui.Signal[AttachmentContextMenuState]
-	savedAttachMu     sync.Mutex
-	savedAttachPaths  map[string]string
+	palette              *command.State
+	toastSig             *myui.Signal[toastEvent]
+	newMailPopup         *myui.Signal[*NewMailPopupItem]
+	newMailSeq           uint64
+	attachContextMenu    *myui.Signal[AttachmentContextMenuState]
+	selectedReaderAttach *myui.Signal[readerAttachmentSelection]
+	savedAttachMu        sync.Mutex
+	savedAttachPaths     map[string]string
 
 	// 外部钩子（真机运行时注入）
 	onThemeModeChange           func(mode string)
@@ -920,6 +921,7 @@ func NewMailModel(engine *mail.Engine, forceDemo bool) *MailModel {
 		ruleDialogErr:              myui.NewSignal(""),
 		ruleDialogBusy:             myui.NewSignal(false),
 		attachContextMenu:          newAttachmentContextMenuState(),
+		selectedReaderAttach:       myui.NewSignal(readerAttachmentSelection{}),
 		savedAttachPaths:           map[string]string{},
 		hoveredMessageID:           myui.NewSignal(""),
 		toolbarHoveredID:           myui.NewSignal(""),
@@ -2920,6 +2922,7 @@ func (m *MailModel) SelectMessage(id string) {
 		m.readerToRecipientsExpanded.Set(false)
 		m.readerCcRecipientsExpanded.Set(false)
 		m.readerPlainQuoteExpanded.Set(false)
+		m.ClearReaderAttachmentSelection()
 	}
 	m.ClearMultiSelection()
 	m.selectionAnchorID = leadID
@@ -2958,12 +2961,14 @@ func (m *MailModel) SelectReaderMessage(id string) {
 	g := m.selectedGroup.Peek()
 	if g != nil && len(g.Messages) > 1 && m.expandedReaderID.Peek() == id {
 		m.activeReaderID.Set(readerCollapsedSentinel)
+		m.ClearReaderAttachmentSelection()
 		return
 	}
 	if m.expandedReaderID.Peek() != id {
 		m.readerToRecipientsExpanded.Set(false)
 		m.readerCcRecipientsExpanded.Set(false)
 		m.readerPlainQuoteExpanded.Set(false)
+		m.ClearReaderAttachmentSelection()
 	}
 
 	m.htmlBodyHeight.Set(540)
@@ -8050,6 +8055,78 @@ func (m *MailModel) attachmentKey(msg mail.Message, att mail.Attachment) string 
 	return msg.ID + "\x00" + att.ID + "\x00" + att.Filename
 }
 
+// readerAttachmentSelection 标识阅读区当前选中的附件卡片。
+type readerAttachmentSelection struct {
+	MsgID    string
+	AttID    string
+	Filename string
+}
+
+func readerAttachmentKey(msg mail.Message, att mail.Attachment) readerAttachmentSelection {
+	return readerAttachmentSelection{MsgID: msg.ID, AttID: att.ID, Filename: att.Filename}
+}
+
+// AI-generated: 阅读区附件单选状态。
+// AI-generated since: 2026-12-24
+func (m *MailModel) SelectReaderAttachment(msg mail.Message, att mail.Attachment) {
+	if m == nil || m.selectedReaderAttach == nil {
+		return
+	}
+	m.selectedReaderAttach.Set(readerAttachmentKey(msg, att))
+}
+
+// AI-generated: 清空阅读区附件选中。
+// AI-generated since: 2026-12-24
+func (m *MailModel) ClearReaderAttachmentSelection() {
+	if m == nil || m.selectedReaderAttach == nil {
+		return
+	}
+	if m.selectedReaderAttach.Peek() == (readerAttachmentSelection{}) {
+		return
+	}
+	m.selectedReaderAttach.Set(readerAttachmentSelection{})
+}
+
+func (m *MailModel) HasReaderAttachmentSelection() bool {
+	return m != nil && m.selectedReaderAttach != nil && m.selectedReaderAttach.Get() != (readerAttachmentSelection{})
+}
+
+func (m *MailModel) IsReaderAttachmentSelected(msg mail.Message, att mail.Attachment) bool {
+	if m == nil || m.selectedReaderAttach == nil {
+		return false
+	}
+	return m.selectedReaderAttach.Get() == readerAttachmentKey(msg, att)
+}
+
+func (m *MailModel) lookupSelectedReaderAttachment() (mail.Message, mail.Attachment, bool) {
+	if m == nil || m.selectedReaderAttach == nil {
+		return mail.Message{}, mail.Attachment{}, false
+	}
+	sel := m.selectedReaderAttach.Peek()
+	if sel == (readerAttachmentSelection{}) {
+		return mail.Message{}, mail.Attachment{}, false
+	}
+	for _, msg := range m.messages.Peek() {
+		if msg.ID != sel.MsgID {
+			continue
+		}
+		for _, att := range msg.Attachments {
+			if att.ID == sel.AttID && att.Filename == sel.Filename {
+				return msg, att, true
+			}
+		}
+	}
+	return mail.Message{}, mail.Attachment{}, false
+}
+
+// resolveAttachmentLocalPath 返回可用于打开或预览的本地文件：已保存路径优先，否则复用或写入缓存目录。
+func (m *MailModel) resolveAttachmentLocalPath(ctx context.Context, msg mail.Message, att mail.Attachment) (string, error) {
+	if saved := m.lookupSavedAttachmentPath(msg, att); saved != "" {
+		return saved, nil
+	}
+	return m.ensureAttachmentCached(ctx, msg, att)
+}
+
 func (m *MailModel) recordSavedAttachmentPath(msg mail.Message, att mail.Attachment, path string) {
 	if path == "" {
 		return
@@ -8183,7 +8260,7 @@ func (m *MailModel) saveAttachmentToFile(ctx context.Context, msg mail.Message, 
 	return target, nil
 }
 
-// SaveAttachmentAs 弹出系统原生「另存为」对话框选择目标位置并保存附件（默认点击行为）。
+// SaveAttachmentAs 弹出系统原生「另存为」对话框选择目标位置并保存附件。
 func (m *MailModel) SaveAttachmentAs(msg mail.Message, att mail.Attachment) {
 	if m.engine == nil || msg.Provider == mail.ProviderDemo {
 		m.Notify("演示附件：" + att.Filename + "（连接真实邮箱后可选择位置保存）")
@@ -8263,14 +8340,10 @@ func (m *MailModel) CopyAttachment(msg mail.Message, att mail.Attachment) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		localPath := m.lookupSavedAttachmentPath(msg, att)
-		if localPath == "" {
-			var err error
-			localPath, err = m.ensureAttachmentCached(ctx, msg, att)
-			if err != nil {
-				m.dispatch(func() { m.Notify("复制附件失败：" + err.Error()) })
-				return
-			}
+		localPath, err := m.resolveAttachmentLocalPath(ctx, msg, att)
+		if err != nil {
+			m.dispatch(func() { m.Notify("复制附件失败：" + err.Error()) })
+			return
 		}
 		if err := mygo.Clipboard.WriteFiles(localPath); err != nil {
 			m.dispatch(func() { m.Notify("写入系统剪贴板失败：" + err.Error()) })
@@ -8291,17 +8364,42 @@ func (m *MailModel) OpenAttachment(msg mail.Message, att mail.Attachment) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		localPath := m.lookupSavedAttachmentPath(msg, att)
-		if localPath == "" {
-			var err error
-			localPath, err = m.ensureAttachmentCached(ctx, msg, att)
-			if err != nil {
-				m.dispatch(func() { m.Notify("打开附件失败：" + err.Error()) })
-				return
-			}
+		localPath, err := m.resolveAttachmentLocalPath(ctx, msg, att)
+		if err != nil {
+			m.dispatch(func() { m.Notify("打开附件失败：" + err.Error()) })
+			return
 		}
 		if err := mygo.Shell.OpenPath(localPath); err != nil {
 			m.dispatch(func() { m.Notify("无法使用默认应用打开：" + err.Error()) })
+		}
+	}()
+}
+
+// PreviewSelectedAttachment 在 macOS 上用系统 Quick Look 预览当前选中附件。
+// 未保存到用户目录时先写入本地缓存，不弹出另存为。
+// AI-generated: macOS 选中附件空格快速预览。
+// AI-generated since: 2026-12-24
+func (m *MailModel) PreviewSelectedAttachment() {
+	msg, att, ok := m.lookupSelectedReaderAttachment()
+	if !ok {
+		return
+	}
+	if m.engine == nil || msg.Provider == mail.ProviderDemo {
+		m.Notify("演示附件：" + att.Filename + "（连接真实邮箱后可快速预览）")
+		return
+	}
+	safeName := sanitizeAttachmentFilename(att.Filename)
+	m.Notify("正在准备预览附件：" + safeName)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		localPath, err := m.resolveAttachmentLocalPath(ctx, msg, att)
+		if err != nil {
+			m.dispatch(func() { m.Notify("预览附件失败：" + err.Error()) })
+			return
+		}
+		if err := mygo.Shell.PreviewItem(localPath); err != nil {
+			m.dispatch(func() { m.Notify("无法打开快速预览：" + err.Error()) })
 		}
 	}()
 }

@@ -320,8 +320,17 @@ func BuildAppView(m *MailModel) func() {
 		myui.Shortcut(0, myui.KeyEscape, func() {
 			if m.IsMultiSelectActive() {
 				m.ClearMultiSelection()
+				return
 			}
+			m.ClearReaderAttachmentSelection()
 		})
+		if isDarwinUI() {
+			myui.Show(m.HasReaderAttachmentSelection, func() {
+				myui.Shortcut(0, myui.KeySpace, func() {
+					m.PreviewSelectedAttachment()
+				})
+			})
+		}
 
 		// 仅在拟物/简约界面风格切换时重建布局子树；浅/深色切换由 s.LightDark + 响应式 myui.Themed 零重建无缝换肤
 		myui.OnCleanup(func() {

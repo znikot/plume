@@ -660,7 +660,7 @@ func renderEmailDetailContent(m *MailModel, email mail.Message) {
 			})
 		})
 
-		// 7. 附件卡片区（紧邻收件人详情卡片下方，附带常见文件类型图标，点击一键下载并打开）
+		// 7. 附件卡片区（单击选中，双击用系统默认应用打开）
 		if len(email.Attachments) > 0 {
 			myui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 				myui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
@@ -1584,6 +1584,9 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 	showActions := myui.NewMemo(func() bool {
 		return hovered.Get() || menuActive.Get()
 	})
+	isSelected := myui.NewMemo(func() bool {
+		return m.IsReaderAttachmentSelected(email, att)
+	})
 
 	var cardBase s.Attr
 	if smartisan {
@@ -1626,15 +1629,38 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 		s.MinWidth(236),
 		s.MaxWidth(296),
 		s.Align(s.Center),
-	).Tooltip(tip).OnHover(func(in bool) {
+		s.Background(func() s.Color {
+			if !isSelected.Get() {
+				return s.Color{}
+			}
+			if smartisan {
+				return smCardSelected
+			}
+			return colRowSelected
+		}),
+		s.BorderColor(func() s.Color {
+			if !isSelected.Get() {
+				return s.Color{}
+			}
+			if smartisan {
+				return smBorderStrong
+			}
+			return colSelBorder
+		}),
+	).Label("附件：" + att.Filename).Tooltip(tip).OnHover(func(in bool) {
 		hovered.Set(in)
 	}).OnPointer(func(ev myui.PointerEvent) {
 		if isContextMenuTrigger(ev) {
+			m.SelectReaderAttachment(email, att)
 			openAttachmentContextMenu(m.attachContextMenu, ev.Window.X, ev.Window.Y, email, att)
+			return
+		}
+		if ev.Kind == myui.PointerRelease && ev.Button == 0 && ev.Clicks >= 2 {
+			m.SelectReaderAttachment(email, att)
+			m.OpenAttachment(email, att)
 		}
 	}).OnClick(func() {
-		// 默认点击附件卡片触发「另存为」弹窗选择目标保存位置
-		m.SaveAttachmentAs(email, att)
+		m.SelectReaderAttachment(email, att)
 	}).Children(func() {
 		renderAttachmentTypeIcon(att.Filename, att.ContentType)
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
@@ -1670,57 +1696,13 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 						saveCol = smAccent
 					}
 					myui.Row().Style(s.Align(s.Center), s.Gap(3), s.NoShrink(true)).Children(func() {
-						myui.Row().Style(
-							s.Height(19),
-							s.Padding(0, 6),
-							s.Radius(actionRadius),
-							centerBoth,
-							s.Cursor(s.CursorPointer),
-							s.Background(s.Transparent),
-							s.BorderWidth(1),
-							s.BorderColor(s.Transparent),
-							s.Hover(
-								s.Background(actionHovBg),
-								s.BorderColor(actionHovBdr),
-								s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: actionHovShd}),
-							),
-							s.Pressed(s.Scale(0.92)),
-							myui.Animate(trTactile),
-						).OnClick(func() {
+						renderAttachmentIconAction(icoCopy, "复制", textSecCol, actionRadius, actionHovBg, actionHovBdr, actionHovShd, func() {
+							m.SelectReaderAttachment(email, att)
 							m.CopyAttachment(email, att)
-						}).Children(func() {
-							myui.Text("复制").Style(
-								s.FontSize(11),
-								s.FontWeight(s.Medium),
-								s.TextColor(textSecCol),
-								s.SingleLine(true),
-							)
 						})
-						myui.Row().Style(
-							s.Height(19),
-							s.Padding(0, 6),
-							s.Radius(actionRadius),
-							centerBoth,
-							s.Cursor(s.CursorPointer),
-							s.Background(s.Transparent),
-							s.BorderWidth(1),
-							s.BorderColor(s.Transparent),
-							s.Hover(
-								s.Background(actionHovBg),
-								s.BorderColor(actionHovBdr),
-								s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: actionHovShd}),
-							),
-							s.Pressed(s.Scale(0.92)),
-							myui.Animate(trTactile),
-						).OnClick(func() {
+						renderAttachmentIconAction(icoDownload, "保存", saveCol, actionRadius, actionHovBg, actionHovBdr, actionHovShd, func() {
+							m.SelectReaderAttachment(email, att)
 							m.SaveAttachmentAs(email, att)
-						}).Children(func() {
-							myui.Text("保存").Style(
-								s.FontSize(11),
-								s.FontWeight(s.Medium),
-								s.TextColor(saveCol),
-								s.SingleLine(true),
-							)
 						})
 						myui.Row().Style(
 							s.Width(19),
@@ -1748,12 +1730,13 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 							),
 							s.Pressed(s.Scale(0.92)),
 							myui.Animate(trTactile),
-						).OnPointer(func(ev myui.PointerEvent) {
+						).Label("更多附件操作").Tooltip("更多").OnPointer(func(ev myui.PointerEvent) {
 							if ev.Kind == myui.PointerPress && ev.Button == 0 {
+								m.SelectReaderAttachment(email, att)
 								openAttachmentContextMenu(m.attachContextMenu, ev.Window.X, ev.Window.Y+12, email, att)
 							}
 						}).OnClick(func() {
-							// 消费点击事件避免冒泡触发外层卡片默认保存弹窗
+							m.SelectReaderAttachment(email, att)
 						}).Children(func() {
 							myui.Icon(icoMore).Style(s.Width(12), s.Height(12), s.TextColor(textSecCol))
 						})
@@ -1761,6 +1744,30 @@ func renderAttachmentCard(m *MailModel, email mail.Message, att mail.Attachment)
 				})
 			})
 		})
+	})
+}
+
+// AI-generated: 附件卡片悬停操作图标按钮。
+// AI-generated since: 2026-12-24
+func renderAttachmentIconAction(icon *myui.SVG, tip string, color s.Color, radius float32, hovBg, hovBdr, hovShd s.Color, onClick func()) {
+	myui.Row().Style(
+		s.Width(19),
+		s.Height(19),
+		s.Radius(radius),
+		centerBoth,
+		s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.Hover(
+			s.Background(hovBg),
+			s.BorderColor(hovBdr),
+			s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: hovShd}),
+		),
+		s.Pressed(s.Scale(0.92)),
+		myui.Animate(trTactile),
+	).Label(tip).Tooltip(tip).OnClick(onClick).Children(func() {
+		myui.Icon(icon).Style(s.Width(12), s.Height(12), s.TextColor(color))
 	})
 }
 
